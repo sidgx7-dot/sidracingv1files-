@@ -1,0 +1,334 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptionalColor(data, key) {
+      return !(key in data) || (data[key] is string && data[key].size() == 7 && data[key].matches('^#[0-9a-fA-F]{6}$'));
+    }
+
+    function isValidOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isValidOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isValidUserSaveState(data, userId) {
+      return data.keys().hasAll(['ownerId', 'carId', 'trackId', 'inRace', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'displayName', 'carId', 'trackId', 'colorName', 'bodyColor', 'accentColor',
+          'language', 'cameraView', 'cameraZoomFactor', 'touchControls', 'joystickXPct', 'joystickYPct',
+          'graphicsQuality', 'resolutionScale', 'speedUnit', 'transmission',
+          'absEnabled', 'tcsEnabled', 'espEnabled', 'noDriftEasySteer', 'useWasmSimd',
+          'masterVolume', 'engineVolume', 'sfxVolume', 'botsEnabled', 'headlightsOn',
+          'inRace', 'posX', 'posY', 'posZ', 'velX', 'velZ', 'headingRad', 'yawRateRadS',
+          'currentGear', 'rpm', 'speedKmh', 'nitroPercent',
+          'lapTimeMs', 'currentSector', 'topSpeedKmh', 'driftScore', 'distanceM', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.carId is string && data.carId.size() >= 1 && data.carId.size() <= 80 && data.carId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.trackId is string && data.trackId.size() >= 1 && data.trackId.size() <= 64 && data.trackId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.inRace is bool
+        && data.updatedAt == request.time
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 64))
+        && (!('colorName' in data) || (data.colorName is string && data.colorName.size() <= 64))
+        && (!('bodyColor' in data) || (data.bodyColor is string && data.bodyColor.size() == 7 && data.bodyColor.matches('^#[0-9a-fA-F]{6}$')))
+        && (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() == 7 && data.accentColor.matches('^#[0-9a-fA-F]{6}$')))
+        && (!('language' in data) || (data.language is string && data.language.size() <= 8))
+        && (!('cameraView' in data) || (data.cameraView is string && data.cameraView.size() <= 16))
+        && (!('cameraZoomFactor' in data) || (data.cameraZoomFactor is number && data.cameraZoomFactor >= 0.5 && data.cameraZoomFactor <= 4.0))
+        && (!('touchControls' in data) || data.touchControls is bool)
+        && (!('joystickXPct' in data) || (data.joystickXPct is number && data.joystickXPct >= 0 && data.joystickXPct <= 100))
+        && (!('joystickYPct' in data) || (data.joystickYPct is number && data.joystickYPct >= 0 && data.joystickYPct <= 100))
+        && (!('graphicsQuality' in data) || (data.graphicsQuality is string && data.graphicsQuality.size() <= 24))
+        && (!('resolutionScale' in data) || (data.resolutionScale is number && data.resolutionScale >= 0.25 && data.resolutionScale <= 2.0))
+        && (!('speedUnit' in data) || (data.speedUnit is string && data.speedUnit.size() <= 8))
+        && (!('transmission' in data) || (data.transmission is string && data.transmission.size() <= 12))
+        && (!('absEnabled' in data) || data.absEnabled is bool)
+        && (!('tcsEnabled' in data) || data.tcsEnabled is bool)
+        && (!('espEnabled' in data) || data.espEnabled is bool)
+        && (!('noDriftEasySteer' in data) || data.noDriftEasySteer is bool)
+        && (!('useWasmSimd' in data) || data.useWasmSimd is bool)
+        && (!('masterVolume' in data) || (data.masterVolume is number && data.masterVolume >= 0 && data.masterVolume <= 1))
+        && (!('engineVolume' in data) || (data.engineVolume is number && data.engineVolume >= 0 && data.engineVolume <= 1))
+        && (!('sfxVolume' in data) || (data.sfxVolume is number && data.sfxVolume >= 0 && data.sfxVolume <= 1))
+        && (!('botsEnabled' in data) || data.botsEnabled is bool)
+        && (!('headlightsOn' in data) || data.headlightsOn is bool)
+        && (!('posX' in data) || (data.posX is number && data.posX >= -50000 && data.posX <= 50000))
+        && (!('posY' in data) || (data.posY is number && data.posY >= -500 && data.posY <= 1000))
+        && (!('posZ' in data) || (data.posZ is number && data.posZ >= -5000000 && data.posZ <= 5000000))
+        && (!('velX' in data) || (data.velX is number && data.velX >= -1000 && data.velX <= 1000))
+        && (!('velZ' in data) || (data.velZ is number && data.velZ >= -1000 && data.velZ <= 1000))
+        && (!('headingRad' in data) || (data.headingRad is number && data.headingRad >= -1000 && data.headingRad <= 1000))
+        && (!('yawRateRadS' in data) || (data.yawRateRadS is number && data.yawRateRadS >= -100 && data.yawRateRadS <= 100))
+        && (!('currentGear' in data) || (data.currentGear is number && data.currentGear >= -1 && data.currentGear <= 12))
+        && (!('rpm' in data) || (data.rpm is number && data.rpm >= 0 && data.rpm <= 30000))
+        && (!('speedKmh' in data) || (data.speedKmh is number && data.speedKmh >= 0 && data.speedKmh <= 1200))
+        && (!('nitroPercent' in data) || (data.nitroPercent is number && data.nitroPercent >= 0 && data.nitroPercent <= 100))
+        && (!('lapTimeMs' in data) || (data.lapTimeMs is number && data.lapTimeMs >= 0 && data.lapTimeMs <= 86400000))
+        && (!('currentSector' in data) || (data.currentSector is number && data.currentSector >= 1 && data.currentSector <= 3))
+        && (!('topSpeedKmh' in data) || (data.topSpeedKmh is number && data.topSpeedKmh >= 0 && data.topSpeedKmh <= 1200))
+        && (!('driftScore' in data) || (data.driftScore is number && data.driftScore >= 0 && data.driftScore <= 100000000))
+        && (!('distanceM' in data) || (data.distanceM is number && data.distanceM >= 0 && data.distanceM <= 50000000));
+    }
+
+    function isValidGarageCar(data, userId) {
+      return data.keys().hasAll(['ownerId', 'carId', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'carId', 'carName', 'colorName', 'bodyColor', 'accentColor',
+          'driveCount', 'bestTopSpeedKmh', 'bestDriftScore', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.carId is string && data.carId.size() >= 1 && data.carId.size() <= 80 && data.carId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedAt == request.time
+        && isValidOptionalString(data, 'carName', 80)
+        && isValidOptionalString(data, 'colorName', 64)
+        && isValidOptionalColor(data, 'bodyColor')
+        && isValidOptionalColor(data, 'accentColor')
+        && isValidOptionalNumber(data, 'driveCount', 0, 10000000)
+        && isValidOptionalNumber(data, 'bestTopSpeedKmh', 0, 1200)
+        && isValidOptionalNumber(data, 'bestDriftScore', 0, 100000000);
+    }
+
+    function isValidUserLap(data, userId) {
+      return data.keys().hasAll(['ownerId', 'trackId', 'carId', 'lapTimeMs', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'trackId', 'carId', 'lapTimeMs', 'sector1Ms', 'sector2Ms', 'sector3Ms',
+          'topSpeedKmh', 'driftScore', 'date', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.trackId is string && data.trackId.size() >= 1 && data.trackId.size() <= 64 && data.trackId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.carId is string && data.carId.size() >= 1 && data.carId.size() <= 80 && data.carId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.lapTimeMs is number && data.lapTimeMs > 0 && data.lapTimeMs <= 86400000
+        && data.updatedAt == request.time
+        && isValidOptionalNumber(data, 'sector1Ms', 0, 86400000)
+        && isValidOptionalNumber(data, 'sector2Ms', 0, 86400000)
+        && isValidOptionalNumber(data, 'sector3Ms', 0, 86400000)
+        && isValidOptionalNumber(data, 'topSpeedKmh', 0, 1200)
+        && isValidOptionalNumber(data, 'driftScore', 0, 100000000)
+        && isValidOptionalString(data, 'date', 48);
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll(['ownerId', 'driverName', 'trackId', 'carId', 'lapTimeMs', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'driverName', 'trackId', 'carId', 'carName',
+          'lapTimeMs', 'topSpeedKmh', 'driftScore', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 48
+        && data.trackId is string && data.trackId.size() >= 1 && data.trackId.size() <= 64 && data.trackId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.carId is string && data.carId.size() >= 1 && data.carId.size() <= 80 && data.carId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.lapTimeMs is number && data.lapTimeMs > 0 && data.lapTimeMs <= 86400000
+        && data.updatedAt == request.time
+        && isValidOptionalString(data, 'carName', 80)
+        && isValidOptionalNumber(data, 'topSpeedKmh', 0, 1200)
+        && isValidOptionalNumber(data, 'driftScore', 0, 100000000);
+    }
+
+    function isValidRoom(data, roomCode) {
+      return data.keys().hasAll(['code', 'trackId', 'hostId', 'status', 'playerCount', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'trackId', 'hostId', 'hostName', 'status', 'playerCount', 'updatedAt'])
+        && data.code is string && data.code == roomCode && data.code.size() >= 3 && data.code.size() <= 8 && data.code.matches('^[A-Z0-9]+$')
+        && data.trackId is string && data.trackId.size() >= 1 && data.trackId.size() <= 64 && data.trackId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 && data.hostId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.status is string && data.status in ['lobby', 'countdown', 'racing']
+        && data.playerCount is number && data.playerCount >= 0 && data.playerCount <= 1000
+        && data.updatedAt == request.time
+        && isValidOptionalString(data, 'hostName', 48);
+    }
+
+    function isValidRoomPlayer(data, playerId) {
+      return data.keys().hasAll(['ownerId', 'name', 'carId', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'carId', 'bodyColor', 'accentColor',
+          'posX', 'posY', 'posZ', 'headingRad', 'speedKmh',
+          'isBoosting', 'finished', 'finishTimeMs', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == playerId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 48
+        && data.carId is string && data.carId.size() >= 1 && data.carId.size() <= 80 && data.carId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedAt == request.time
+        && isValidOptionalColor(data, 'bodyColor')
+        && isValidOptionalColor(data, 'accentColor')
+        && isValidOptionalNumber(data, 'posX', -50000, 50000)
+        && isValidOptionalNumber(data, 'posY', -500, 1000)
+        && isValidOptionalNumber(data, 'posZ', -5000000, 5000000)
+        && isValidOptionalNumber(data, 'headingRad', -1000, 1000)
+        && isValidOptionalNumber(data, 'speedKmh', 0, 1200)
+        && isValidOptionalBool(data, 'isBoosting')
+        && isValidOptionalBool(data, 'finished')
+        && isValidOptionalNumber(data, 'finishTimeMs', 0, 86400000);
+    }
+
+    match /users/{userId}/saveState/{docId} {
+      allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+      allow list: if isOwner(userId);
+      allow create: if isValidId(userId) && isValidId(docId)
+        && isVerified() && isOwner(userId)
+        && isValidUserSaveState(incoming(), userId);
+      allow update: if isValidId(userId) && isValidId(docId)
+        && isVerified() && isOwner(userId)
+        && isValidUserSaveState(incoming(), userId)
+        && ((!('ownerId' in existing()) && incoming().ownerId == userId) || ('ownerId' in existing() && incoming().ownerId == existing().ownerId))
+        && incoming().diff(existing()).addedKeys().hasOnly([
+          'ownerId', 'displayName', 'carId', 'trackId', 'colorName', 'bodyColor', 'accentColor',
+          'language', 'cameraView', 'cameraZoomFactor', 'touchControls', 'joystickXPct', 'joystickYPct',
+          'graphicsQuality', 'resolutionScale', 'speedUnit', 'transmission',
+          'absEnabled', 'tcsEnabled', 'espEnabled', 'noDriftEasySteer', 'useWasmSimd',
+          'masterVolume', 'engineVolume', 'sfxVolume', 'botsEnabled', 'headlightsOn',
+          'inRace', 'posX', 'posY', 'posZ', 'velX', 'velZ', 'headingRad', 'yawRateRadS',
+          'currentGear', 'rpm', 'speedKmh', 'nitroPercent',
+          'lapTimeMs', 'currentSector', 'topSpeedKmh', 'driftScore', 'distanceM', 'updatedAt'
+        ])
+        && incoming().diff(existing()).changedKeys().hasOnly([
+          'displayName', 'carId', 'trackId', 'colorName', 'bodyColor', 'accentColor',
+          'language', 'cameraView', 'cameraZoomFactor', 'touchControls', 'joystickXPct', 'joystickYPct',
+          'graphicsQuality', 'resolutionScale', 'speedUnit', 'transmission',
+          'absEnabled', 'tcsEnabled', 'espEnabled', 'noDriftEasySteer', 'useWasmSimd',
+          'masterVolume', 'engineVolume', 'sfxVolume', 'botsEnabled', 'headlightsOn',
+          'inRace', 'posX', 'posY', 'posZ', 'velX', 'velZ', 'headingRad', 'yawRateRadS',
+          'currentGear', 'rpm', 'speedKmh', 'nitroPercent',
+          'lapTimeMs', 'currentSector', 'topSpeedKmh', 'driftScore', 'distanceM', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+    }
+
+    match /users/{userId}/garage/{carId} {
+      allow get: if isValidId(userId) && isValidId(carId) && isOwner(userId);
+      allow list: if isOwner(userId);
+      allow create: if isValidId(userId) && isValidId(carId)
+        && isVerified() && isOwner(userId)
+        && isValidGarageCar(incoming(), userId);
+      allow update: if isValidId(userId) && isValidId(carId)
+        && isVerified() && isOwner(userId)
+        && isValidGarageCar(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'carName', 'colorName', 'bodyColor', 'accentColor',
+          'driveCount', 'bestTopSpeedKmh', 'bestDriftScore', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isValidId(carId) && isOwner(userId);
+    }
+
+    match /users/{userId}/bestLaps/{recordId} {
+      allow get: if isValidId(userId) && isValidId(recordId) && isOwner(userId);
+      allow list: if isOwner(userId);
+      allow create: if isValidId(userId) && isValidId(recordId)
+        && isVerified() && isOwner(userId)
+        && isValidUserLap(incoming(), userId);
+      allow update: if isValidId(userId) && isValidId(recordId)
+        && isVerified() && isOwner(userId)
+        && isValidUserLap(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'lapTimeMs', 'sector1Ms', 'sector2Ms', 'sector3Ms',
+          'topSpeedKmh', 'driftScore', 'date', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isValidId(recordId) && isOwner(userId);
+    }
+
+    match /users/{userId}/lapHistory/{entryId} {
+      allow get: if isValidId(userId) && isValidId(entryId) && isOwner(userId);
+      allow list: if isOwner(userId);
+      allow create: if isValidId(userId) && isValidId(entryId)
+        && isVerified() && isOwner(userId)
+        && isValidUserLap(incoming(), userId);
+      allow update: if false;
+      allow delete: if isValidId(userId) && isValidId(entryId) && isOwner(userId);
+    }
+
+    match /leaderboards/{entryId} {
+      allow get: if isValidId(entryId);
+      allow list: if resource.data.lapTimeMs > 0;
+      allow create: if isValidId(entryId)
+        && isVerified()
+        && isValidLeaderboardEntry(incoming());
+      allow update: if isValidId(entryId)
+        && isVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidLeaderboardEntry(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'driverName', 'carName', 'lapTimeMs', 'topSpeedKmh', 'driftScore', 'updatedAt'
+        ]);
+      allow delete: if isValidId(entryId)
+        && isSignedIn()
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /rooms/{roomCode} {
+      allow get: if isValidId(roomCode);
+      allow list: if resource.data.playerCount >= 0;
+      allow create: if isValidId(roomCode)
+        && isVerified()
+        && isValidRoom(incoming(), roomCode)
+        && incoming().hostId == request.auth.uid;
+      allow update: if isValidId(roomCode)
+        && isVerified()
+        && isValidRoom(incoming(), roomCode)
+        && incoming().code == existing().code
+        && (
+          (existing().hostId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['trackId', 'status', 'playerCount', 'hostName', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['playerCount', 'updatedAt']))
+        );
+      allow delete: if isValidId(roomCode)
+        && isSignedIn()
+        && existing().hostId == request.auth.uid;
+
+      match /players/{playerId} {
+        allow get: if isValidId(roomCode) && isValidId(playerId);
+        allow list: if isValidId(roomCode) && exists(/databases/$(database)/documents/rooms/$(roomCode));
+        allow create: if isValidId(roomCode) && isValidId(playerId)
+          && isVerified()
+          && exists(/databases/$(database)/documents/rooms/$(roomCode))
+          && isValidRoomPlayer(incoming(), playerId);
+        allow update: if isValidId(roomCode) && isValidId(playerId)
+          && isVerified()
+          && exists(/databases/$(database)/documents/rooms/$(roomCode))
+          && isValidRoomPlayer(incoming(), playerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'carId', 'bodyColor', 'accentColor',
+            'posX', 'posY', 'posZ', 'headingRad', 'speedKmh',
+            'isBoosting', 'finished', 'finishTimeMs', 'updatedAt'
+          ]);
+        allow delete: if isValidId(roomCode) && isValidId(playerId)
+          && isSignedIn()
+          && (existing().ownerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomCode)).data.hostId == request.auth.uid);
+      }
+    }
+  }
+}

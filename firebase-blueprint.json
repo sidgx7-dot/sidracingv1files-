@@ -1,0 +1,484 @@
+{
+  "entities": {
+    "UserSaveState": {
+      "title": "UserSaveState",
+      "description": "Cloud save state for a player including last used car, track, color, settings, assists, audio, joystick position, zoom, and live race resume snapshot.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "carId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trackId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "colorName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "bodyColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "accentColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "language": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "cameraView": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "cameraZoomFactor": {
+          "type": "number"
+        },
+        "touchControls": {
+          "type": "boolean"
+        },
+        "joystickXPct": {
+          "type": "number"
+        },
+        "joystickYPct": {
+          "type": "number"
+        },
+        "graphicsQuality": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "resolutionScale": {
+          "type": "number"
+        },
+        "speedUnit": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "transmission": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "absEnabled": {
+          "type": "boolean"
+        },
+        "tcsEnabled": {
+          "type": "boolean"
+        },
+        "espEnabled": {
+          "type": "boolean"
+        },
+        "noDriftEasySteer": {
+          "type": "boolean"
+        },
+        "useWasmSimd": {
+          "type": "boolean"
+        },
+        "masterVolume": {
+          "type": "number"
+        },
+        "engineVolume": {
+          "type": "number"
+        },
+        "sfxVolume": {
+          "type": "number"
+        },
+        "botsEnabled": {
+          "type": "boolean"
+        },
+        "headlightsOn": {
+          "type": "boolean"
+        },
+        "inRace": {
+          "type": "boolean"
+        },
+        "posX": {
+          "type": "number"
+        },
+        "posY": {
+          "type": "number"
+        },
+        "posZ": {
+          "type": "number"
+        },
+        "velX": {
+          "type": "number"
+        },
+        "velZ": {
+          "type": "number"
+        },
+        "headingRad": {
+          "type": "number"
+        },
+        "yawRateRadS": {
+          "type": "number"
+        },
+        "currentGear": {
+          "type": "number"
+        },
+        "rpm": {
+          "type": "number"
+        },
+        "speedKmh": {
+          "type": "number"
+        },
+        "nitroPercent": {
+          "type": "number"
+        },
+        "lapTimeMs": {
+          "type": "number"
+        },
+        "currentSector": {
+          "type": "number"
+        },
+        "topSpeedKmh": {
+          "type": "number"
+        },
+        "driftScore": {
+          "type": "number"
+        },
+        "distanceM": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "carId",
+        "trackId",
+        "inRace",
+        "updatedAt"
+      ]
+    },
+    "UserGarageCar": {
+      "title": "UserGarageCar",
+      "description": "Tracks each car a user has driven, custom color preset, usage count, and top telemetry.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "carId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "carName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "colorName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "bodyColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "accentColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "driveCount": {
+          "type": "number"
+        },
+        "bestTopSpeedKmh": {
+          "type": "number"
+        },
+        "bestDriftScore": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "carId",
+        "updatedAt"
+      ]
+    },
+    "UserBestLap": {
+      "title": "UserBestLap",
+      "description": "Cloud-synced personal best lap per track and car.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trackId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "carId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lapTimeMs": {
+          "type": "number"
+        },
+        "sector1Ms": {
+          "type": "number"
+        },
+        "sector2Ms": {
+          "type": "number"
+        },
+        "sector3Ms": {
+          "type": "number"
+        },
+        "topSpeedKmh": {
+          "type": "number"
+        },
+        "driftScore": {
+          "type": "number"
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "trackId",
+        "carId",
+        "lapTimeMs",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Global online lap record entry visible to all racers.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "driverName": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "trackId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "carId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "carName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "lapTimeMs": {
+          "type": "number"
+        },
+        "topSpeedKmh": {
+          "type": "number"
+        },
+        "driftScore": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "driverName",
+        "trackId",
+        "carId",
+        "lapTimeMs",
+        "updatedAt"
+      ]
+    },
+    "MultiplayerRoom": {
+      "title": "MultiplayerRoom",
+      "description": "Unlimited online multiplayer rooms registered in Firestore.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 8,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "trackId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "status": {
+          "type": "string",
+          "enum": ["lobby", "countdown", "racing"]
+        },
+        "playerCount": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "trackId",
+        "hostId",
+        "status",
+        "playerCount",
+        "updatedAt"
+      ]
+    },
+    "RoomPlayer": {
+      "title": "RoomPlayer",
+      "description": "Player entry inside a Firebase multiplayer room.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "carId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bodyColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "accentColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "posX": {
+          "type": "number"
+        },
+        "posY": {
+          "type": "number"
+        },
+        "posZ": {
+          "type": "number"
+        },
+        "headingRad": {
+          "type": "number"
+        },
+        "speedKmh": {
+          "type": "number"
+        },
+        "isBoosting": {
+          "type": "boolean"
+        },
+        "finished": {
+          "type": "boolean"
+        },
+        "finishTimeMs": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "carId",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/saveState/{docId}": {
+      "schema": {
+        "$ref": "#/entities/UserSaveState"
+      },
+      "description": "Complete private cloud state per player including last car, assists, audio, zoom, joystick, and live race resume."
+    },
+    "/users/{userId}/garage/{carId}": {
+      "schema": {
+        "$ref": "#/entities/UserGarageCar"
+      },
+      "description": "Private cloud garage storing cars used, custom paints, drive counts, and top telemetry."
+    },
+    "/users/{userId}/bestLaps/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/UserBestLap"
+      },
+      "description": "Private cloud personal best laps synced across devices."
+    },
+    "/users/{userId}/lapHistory/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/UserBestLap"
+      },
+      "description": "Complete cloud race history log for a player."
+    },
+    "/leaderboards/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardEntry"
+      },
+      "description": "Publicly readable global lap records written only by verified owners."
+    },
+    "/rooms/{roomCode}": {
+      "schema": {
+        "$ref": "#/entities/MultiplayerRoom"
+      },
+      "description": "Publicly discoverable unlimited online multiplayer rooms."
+    },
+    "/rooms/{roomCode}/players/{playerId}": {
+      "schema": {
+        "$ref": "#/entities/RoomPlayer"
+      },
+      "description": "Players synced inside each online multiplayer room."
+    }
+  }
+}

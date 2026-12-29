@@ -1,0 +1,6 @@
+{
+  "name": "Velocity Apex: True Physics Racing",
+  "description": "An ultra-realistic 3D racing simulator optimized for Chromebooks and desktop web, featuring true mathematical speed calculation, procedural multi-part car generation, dedicated real-time audio synthesis, and an extensive car lineup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
