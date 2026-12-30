@@ -69,6 +69,33 @@ export const BUILTIN_TRACKS: MusicTrack[] = [
     swing: 0.06,
     accent: '#fb7185',
   },
+  {
+    id: 'midnight-blitz',
+    title: 'Midnight Blitz (Offline)',
+    artist: 'Asphalt 9 Radio Synth',
+    vibe: 'Electro Rock',
+    bpm: 136,
+    swing: 0.02,
+    accent: '#f43f5e',
+  },
+  {
+    id: 'tokyo-turbine',
+    title: 'Tokyo Turbine (Offline)',
+    artist: 'Asphalt 9 Radio Synth',
+    vibe: 'Cyber Phonk',
+    bpm: 144,
+    swing: 0.04,
+    accent: '#06b6d4',
+  },
+  {
+    id: 'desert-mirage',
+    title: 'Desert Mirage (Offline)',
+    artist: 'Asphalt 9 Radio Synth',
+    vibe: 'Arena Synth',
+    bpm: 128,
+    swing: 0.01,
+    accent: '#eab308',
+  },
 ];
 
 interface StarterSongSpec {
@@ -99,9 +126,50 @@ const ASPHALT_9_TRACKS: StarterSongSpec[] = [
   { query: 'Noisia Collider', matchTitle: 'collider', vibe: 'Neurofunk DnB', accent: '#a3e635' },
   { query: 'Bassnectar Speakerbox', matchTitle: 'speakerbox', vibe: 'Bass EDM', accent: '#c084fc' },
   { query: 'Bossfight Nock Em', matchTitle: 'nock em', vibe: 'Complextro', accent: '#fbbf24' },
+  { query: 'The Score Unstoppable', matchTitle: 'unstoppable', vibe: 'Rock Anthem', accent: '#f97316' },
+  { query: 'Oh The Larceny Check It Out', matchTitle: 'check it out', vibe: 'Alt-Rock', accent: '#ef4444' },
+  { query: 'Royal Blood Figure It Out', matchTitle: 'figure it out', vibe: 'Garage Rock', accent: '#e11d48' },
+  { query: 'Imagine Dragons Believer', matchTitle: 'believer', vibe: 'Alt-Rock Anthem', accent: '#f59e0b' },
+  { query: 'Fall Out Boy Centuries', matchTitle: 'centuries', vibe: 'Arena Rock', accent: '#dc2626' },
+  { query: 'Zayde Wolf Born Ready', matchTitle: 'born ready', vibe: 'Epic Rock', accent: '#fb7185' },
+  { query: 'The Heavy Short Change Hero', matchTitle: 'short change hero', vibe: 'Blues Rock', accent: '#eab308' },
+  { query: 'Skrillex Bangarang', matchTitle: 'bangarang', vibe: 'Bass EDM', accent: '#22d3ee' },
 ];
 
 const STORAGE_KEY = 'sid_racing_music_prefs';
+const RADIO_CACHE_KEY = 'sid_racing_radio_cache_v1';
+const RADIO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+function loadCachedRadioTracks(): { tracks: MusicTrack[]; fresh: boolean } {
+  try {
+    const raw = localStorage.getItem(RADIO_CACHE_KEY);
+    if (!raw) return { tracks: [], fresh: false };
+    const parsed = JSON.parse(raw) as { savedAt?: number; tracks?: MusicTrack[] };
+    if (!Array.isArray(parsed.tracks)) return { tracks: [], fresh: false };
+    const valid = parsed.tracks.filter(
+      (t) =>
+        t &&
+        typeof t.id === 'string' &&
+        typeof t.title === 'string' &&
+        typeof t.audioUrl === 'string' &&
+        t.audioUrl.startsWith('https://')
+    );
+    const fresh = typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt < RADIO_CACHE_TTL_MS && valid.length >= 12;
+    return { tracks: valid, fresh };
+  } catch {
+    return { tracks: [], fresh: false };
+  }
+}
+
+function saveCachedRadioTracks(tracks: MusicTrack[]) {
+  try {
+    const remote = tracks.filter((t) => t.isRemotePreview && t.audioUrl && t.audioUrl.startsWith('https://')).slice(0, 40);
+    if (remote.length > 0) {
+      localStorage.setItem(RADIO_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), tracks: remote }));
+    }
+  } catch {
+  }
+}
 
 interface StoredMusicPrefs {
   trackId: string;
@@ -322,6 +390,88 @@ const PATTERNS: Record<string, PatternStepData> = {
     leadCutoff: 3000,
     delayMix: 0.34,
   },
+  'midnight-blitz': {
+    kick: [1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0],
+    snare: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0],
+    hat: [1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1],
+    openHat: [0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0],
+    bass: [
+      40, 40, null, 40, 43, null, 40, null, 45, 45, null, 45, 48, null, 47, null,
+      40, 40, null, 40, 43, null, 47, null, 43, 43, null, 42, 40, null, 47, null,
+    ],
+    chords: [
+      [52, 55, 59], null, null, null, [52, 55, 59], null, null, null,
+      [57, 60, 64], null, null, null, [57, 60, 64], null, null, null,
+      [55, 59, 62], null, null, null, [55, 59, 62], null, null, null,
+      [54, 57, 62], null, null, null, [52, 55, 59], null, null, null,
+    ],
+    lead: [
+      76, null, 79, null, 76, 74, 71, null, 81, null, 79, null, 76, null, 74, null,
+      76, null, 83, null, 79, null, 76, 74, 71, null, 74, null, 76, null, null, null,
+    ],
+    bassWave: 'sawtooth',
+    chordWave: 'sawtooth',
+    leadWave: 'square',
+    bassCutoff: 980,
+    chordCutoff: 1950,
+    leadCutoff: 3500,
+    delayMix: 0.3,
+  },
+  'tokyo-turbine': {
+    kick: [1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0],
+    snare: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1],
+    hat: [1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    openHat: [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0],
+    cowbell: [1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1],
+    bass: [
+      37, null, 37, null, 40, null, 37, null, 35, null, 35, null, 42, null, 40, null,
+      37, null, 37, null, 44, null, 42, null, 40, null, 39, null, 37, null, null, null,
+    ],
+    chords: [
+      [49, 52, 56], null, null, null, null, null, null, null,
+      [47, 51, 54], null, null, null, null, null, null, null,
+      [52, 56, 59], null, null, null, null, null, null, null,
+      [49, 52, 56], null, null, null, null, null, null, null,
+    ],
+    lead: [
+      73, null, 76, 73, null, 80, null, 76, 73, null, 78, null, 76, null, 73, null,
+      73, null, 76, 80, null, 85, null, 80, 78, null, 76, 73, null, 71, null, null,
+    ],
+    bassWave: 'sawtooth',
+    chordWave: 'triangle',
+    leadWave: 'square',
+    bassCutoff: 420,
+    chordCutoff: 1150,
+    leadCutoff: 2700,
+    delayMix: 0.26,
+  },
+  'desert-mirage': {
+    kick: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0],
+    snare: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1],
+    hat: [1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 0],
+    openHat: [0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0],
+    bass: [
+      44, null, 44, 51, 44, null, 47, null, 42, null, 42, 49, 42, null, 46, null,
+      40, null, 40, 47, 40, null, 44, null, 42, null, 42, 49, 44, null, 47, null,
+    ],
+    chords: [
+      [56, 59, 63], null, [56, 59, 63], null, null, null, [56, 59, 63], null,
+      [54, 58, 61], null, [54, 58, 61], null, null, null, [54, 58, 61], null,
+      [52, 56, 59], null, [52, 56, 59], null, null, null, [52, 56, 59], null,
+      [54, 58, 61], null, [54, 58, 61], null, [56, 59, 63], null, null, null,
+    ],
+    lead: [
+      68, null, 71, null, 75, null, 73, 71, 68, null, 66, null, 68, null, 71, null,
+      75, null, 76, null, 75, null, 71, 68, 70, null, 73, null, 75, null, 80, null,
+    ],
+    bassWave: 'sawtooth',
+    chordWave: 'sawtooth',
+    leadWave: 'sine',
+    bassCutoff: 840,
+    chordCutoff: 1650,
+    leadCutoff: 3200,
+    delayMix: 0.38,
+  },
 };
 
 interface ItunesResult {
@@ -356,6 +506,7 @@ class MusicEngine {
   private noiseBuffer: AudioBuffer | null = null;
 
   private tracks: MusicTrack[] = [...BUILTIN_TRACKS];
+  private cacheFresh = false;
   private currentTrackId: string;
   private volume: number;
   private masterVolume = 0.8;
@@ -513,21 +664,31 @@ class MusicEngine {
     if (this.realInitStarted && !this.initCancelled) return;
     this.realInitStarted = true;
     this.initCancelled = false;
-    this.loadingReal = true;
-    this.emit();
 
-    await new Promise<void>((resolve) => window.setTimeout(resolve, 1400));
-    if (this.initCancelled) {
-      this.loadingReal = false;
+    const cached = loadCachedRadioTracks();
+    if (cached.tracks.length > 0 && !this.tracks.some((t) => t.isRemotePreview)) {
+      this.tracks = [...cached.tracks, ...this.tracks];
+      if (!this.userManuallySelected && !this.tracks.some((t) => t.id === this.currentTrackId)) {
+        this.currentTrackId = cached.tracks[0].id;
+      }
+      this.cacheFresh = cached.fresh;
       this.emit();
+    }
+
+    if (this.cacheFresh && this.tracks.some((t) => t.isRemotePreview)) {
+      this.loadingReal = false;
       return;
     }
 
+    this.loadingReal = true;
+    this.emit();
+
     try {
-      let autoStartedFirst = false;
-      for (let start = 0; start < ASPHALT_9_TRACKS.length; start += 2) {
+      let autoStartedFirst = this.tracks.some((t) => t.isRemotePreview);
+      const allFetched: MusicTrack[] = [];
+      for (let start = 0; start < ASPHALT_9_TRACKS.length; start += 7) {
         if (this.initCancelled) break;
-        const slice = ASPHALT_9_TRACKS.slice(start, start + 2);
+        const slice = ASPHALT_9_TRACKS.slice(start, start + 7);
         const batch = await Promise.all(
           slice.map(async (spec, offset) => {
             if (this.initCancelled) return null;
@@ -556,6 +717,7 @@ class MusicEngine {
           if (tr && !seen.has(tr.id)) {
             seen.add(tr.id);
             fetched.push(tr);
+            allFetched.push(tr);
           }
         }
 
@@ -567,7 +729,11 @@ class MusicEngine {
               this.currentTrackId = fetched[0].id;
               if (this.enabled) {
                 this.play();
+              } else {
+                this.emit();
               }
+            } else {
+              this.emit();
             }
           } else {
             const firstRemoteEnd = this.tracks.findIndex((t) => !t.isRemotePreview && !t.isCustom);
@@ -581,8 +747,11 @@ class MusicEngine {
               this.tracks = [...this.tracks, ...fetched];
             }
           }
-          this.emit();
         }
+      }
+      if (allFetched.length > 0) {
+        saveCachedRadioTracks(this.tracks);
+        this.cacheFresh = true;
       }
     } finally {
       this.loadingReal = false;
@@ -973,14 +1142,16 @@ class MusicEngine {
 
   private playHtmlAudio(url: string, loop: boolean) {
     const el = this.ensureAudioEl();
+    this.clearFade();
     el.loop = loop;
+    el.volume = this.targetHtmlVolume();
     const srcChanged = el.src !== url;
     if (srcChanged) {
+      el.pause();
       el.src = url;
     }
     const wasPlaying = this.playing;
     this.playing = true;
-    this.fadeHtmlVolumeIn();
     el.play()
       .then(() => {
         if (this.awaitingGesture) {
@@ -989,7 +1160,6 @@ class MusicEngine {
         }
       })
       .catch(() => {
-        this.clearFade();
         if (!this.awaitingGesture) {
           this.awaitingGesture = true;
           this.emit();
@@ -1032,26 +1202,34 @@ class MusicEngine {
     let scheduled = 0;
     while (this.nextStepTime < now + 0.18 && scheduled < 2) {
       const s = this.step % 32;
+      const section = Math.floor(this.step / 32) % 4;
       const swingOffset = s % 2 === 1 ? baseStepDur * track.swing : 0;
-      this.triggerStep(s, this.nextStepTime + swingOffset, baseStepDur, pat);
+      this.triggerStep(s, section, this.nextStepTime + swingOffset, baseStepDur, pat);
       this.nextStepTime += baseStepDur;
-      this.step = (this.step + 1) % 32;
+      this.step = (this.step + 1) % 128;
       scheduled++;
     }
   }
 
-  private triggerStep(s: number, time: number, stepDur: number, pat: PatternStepData) {
+  private triggerStep(s: number, section: number, time: number, stepDur: number, pat: PatternStepData) {
     if (!this.ctx || !this.dryGain) return;
-    if (pat.kick[s]) this.playKick(time);
-    if (pat.snare[s]) this.playSnare(time);
-    if (pat.hat[s]) this.playHat(time, Boolean(pat.openHat[s]));
-    if (pat.cowbell && pat.cowbell[s]) this.playCowbell(time);
+    const isIntro = section === 0;
+    const isBridge = section === 2;
+    const isPeak = section === 3;
+    if (pat.kick[s] && (!isBridge || s % 8 === 0)) this.playKick(time);
+    if (pat.snare[s] && !isIntro) this.playSnare(time);
+    if (pat.hat[s]) this.playHat(time, Boolean(pat.openHat[s]) || (isPeak && s % 4 === 2));
+    if (pat.cowbell && pat.cowbell[s] && !isIntro) this.playCowbell(time);
     const bassNote = pat.bass[s];
-    if (bassNote !== null) this.playBass(time, bassNote, stepDur * 1.8, pat.bassWave);
+    if (bassNote !== null) {
+      this.playBass(time, bassNote + (isBridge ? -5 : 0), stepDur * 1.8, pat.bassWave);
+    }
     const chord = pat.chords[s];
-    if (chord) this.playChord(time, chord, stepDur * 4.2, pat.chordWave);
+    if (chord) this.playChord(time, chord, stepDur * (isBridge ? 6.0 : 4.2), pat.chordWave);
     const leadNote = pat.lead[s];
-    if (leadNote !== null) this.playLead(time, leadNote, stepDur * 2.0, pat.leadWave);
+    if (leadNote !== null && (!isIntro || s % 4 === 0)) {
+      this.playLead(time, leadNote + (isPeak ? 12 : 0), stepDur * 2.0, pat.leadWave);
+    }
   }
 
   private playKick(time: number) {

@@ -131,7 +131,19 @@ export function resolveCarToCarCollision(
     b.velZ += frictionImpulse * tz * invMassB;
   }
 
-  const intensity = Math.max(0.08, Math.min(1.0, Math.max(impactSpeedMs / 28, bestOverlap * 0.8)));
+  const intensity = Math.max(0.12, Math.min(1.0, Math.max(impactSpeedMs / 22, bestOverlap * 0.85)));
+
+  if (velAlongNormal < 0 || bestOverlap > 0.02) {
+    const minBounce = Math.min(18, Math.max(6, Math.hypot(a.velX, a.velZ) * 0.34));
+    const currentOutA = -(a.velX * bestNx + a.velZ * bestNz);
+    if (currentOutA < minBounce) {
+      const kick = (minBounce - currentOutA) * (invMassA / invSum);
+      a.velX -= bestNx * kick * 1.4;
+      a.velZ -= bestNz * kick * 1.4;
+      b.velX += bestNx * kick * 0.8;
+      b.velZ += bestNz * kick * 0.8;
+    }
+  }
 
   return {
     collided: true,
@@ -149,7 +161,7 @@ export function resolveBarrierCollision(
   isInfinite: boolean,
   barrierHalfWidthM: number,
   splinePoints: { x: number; z: number }[],
-  restitution = 0.34
+  restitution = 0.82
 ): CollisionEvent {
   const halfCar = Math.max(0.95, car.widthM * 0.52);
   const maxAllowed = Math.max(3, barrierHalfWidthM - halfCar);
@@ -160,17 +172,17 @@ export function resolveBarrierCollision(
     const side = car.posX > 0 ? 1 : -1;
     const normalX = -side;
     const penetration = Math.abs(car.posX) - maxAllowed;
-    car.posX = side * maxAllowed;
+    const totalSpeed = Math.hypot(car.velX, car.velZ);
+    car.posX = side * (maxAllowed - 0.18);
 
-    const outwardSpeed = car.velX * side;
-    if (outwardSpeed > 0) {
-      car.velX = -outwardSpeed * restitution;
-      const scrubFactor = Math.max(0.84, 1 - Math.min(0.16, (outwardSpeed / 38) * 0.16));
-      car.velZ *= scrubFactor;
-    }
+    const outwardSpeed = Math.max(0, car.velX * side);
+    const bounceSpeed = Math.max(outwardSpeed * restitution, Math.min(28, totalSpeed * 0.45));
+    car.velX = -side * bounceSpeed;
+    const scrubFactor = Math.max(0.84, 1 - Math.min(0.16, (outwardSpeed / 38) * 0.16));
+    car.velZ *= scrubFactor;
 
-    const impactSpeedMs = Math.max(0, outwardSpeed);
-    const intensity = Math.max(0.08, Math.min(1.0, Math.max(impactSpeedMs / 26, penetration * 0.5)));
+    const impactSpeedMs = Math.max(outwardSpeed, bounceSpeed * 0.5);
+    const intensity = Math.max(0.14, Math.min(1.0, Math.max(impactSpeedMs / 24, penetration * 0.55)));
 
     return {
       collided: true,
@@ -207,25 +219,26 @@ export function resolveBarrierCollision(
   const outX = dist > 0.0001 ? dx / dist : 1;
   const outZ = dist > 0.0001 ? dz / dist : 0;
 
-  car.posX = p.x + outX * maxAllowed;
-  car.posZ = p.z + outZ * maxAllowed;
+  const totalSpeed = Math.hypot(car.velX, car.velZ);
+  car.posX = p.x + outX * (maxAllowed - 0.18);
+  car.posZ = p.z + outZ * (maxAllowed - 0.18);
 
-  const outwardSpeed = car.velX * outX + car.velZ * outZ;
-  if (outwardSpeed > 0) {
-    car.velX -= (1 + restitution) * outwardSpeed * outX;
-    car.velZ -= (1 + restitution) * outwardSpeed * outZ;
+  const outwardSpeed = Math.max(0, car.velX * outX + car.velZ * outZ);
+  const bounceSpeed = Math.max(outwardSpeed * restitution, Math.min(28, totalSpeed * 0.45));
+  const deltaV = outwardSpeed + bounceSpeed;
+  car.velX -= deltaV * outX;
+  car.velZ -= deltaV * outZ;
 
-    const tx = -outZ;
-    const tz = outX;
-    const vt = car.velX * tx + car.velZ * tz;
-    const scrub = Math.max(0.86, 1 - Math.min(0.14, (outwardSpeed / 36) * 0.14));
-    const dvT = vt * (scrub - 1);
-    car.velX += tx * dvT;
-    car.velZ += tz * dvT;
-  }
+  const tx = -outZ;
+  const tz = outX;
+  const vt = car.velX * tx + car.velZ * tz;
+  const scrub = Math.max(0.86, 1 - Math.min(0.14, (outwardSpeed / 36) * 0.14));
+  const dvT = vt * (scrub - 1);
+  car.velX += tx * dvT;
+  car.velZ += tz * dvT;
 
-  const impactSpeedMs = Math.max(0, outwardSpeed);
-  const intensity = Math.max(0.08, Math.min(1.0, Math.max(impactSpeedMs / 26, (dist - maxAllowed) * 0.5)));
+  const impactSpeedMs = Math.max(outwardSpeed, bounceSpeed * 0.5);
+  const intensity = Math.max(0.14, Math.min(1.0, Math.max(impactSpeedMs / 24, (dist - maxAllowed) * 0.55)));
 
   return {
     collided: true,

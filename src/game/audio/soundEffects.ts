@@ -538,19 +538,25 @@ class SoundEffectsEngine {
     }
   }
 
-  public playGearShift() {
+  public playGearShift(direction: -1 | 1 = 1) {
     if (!this.ctx || !this.sfxGain || this.muted) return;
 
     try {
       const t = this.ctx.currentTime;
       const osc = this.ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(300, t);
-      osc.frequency.exponentialRampToValueAtTime(80, t + 0.06);
+      osc.type = direction > 0 ? 'triangle' : 'sawtooth';
+      if (direction > 0) {
+        osc.frequency.setValueAtTime(320, t);
+        osc.frequency.exponentialRampToValueAtTime(72, t + 0.065);
+      } else {
+        osc.frequency.setValueAtTime(160, t);
+        osc.frequency.exponentialRampToValueAtTime(420, t + 0.04);
+        osc.frequency.exponentialRampToValueAtTime(190, t + 0.095);
+      }
 
       const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.2, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+      gain.gain.setValueAtTime(direction > 0 ? 0.22 : 0.16, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + (direction > 0 ? 0.085 : 0.11));
 
       osc.connect(gain);
       gain.connect(this.sfxGain);
@@ -560,7 +566,7 @@ class SoundEffectsEngine {
         gain.disconnect();
       };
       osc.start(t);
-      osc.stop(t + 0.09);
+      osc.stop(t + (direction > 0 ? 0.095 : 0.12));
     } catch {
     }
   }

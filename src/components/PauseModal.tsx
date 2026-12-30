@@ -6,6 +6,7 @@ import { getLanguageDir, getTranslations } from '../game/i18n/translations';
 import { Play, RotateCcw, Home, Volume2, VolumeX } from 'lucide-react';
 import { soundEngine } from '../game/audio/soundEffects';
 import { ResolutionControl } from './ResolutionControl';
+import { wasmSimdKernel, WasmHardwareTier } from '../game/physics/wasmSimdKernel';
 
 interface PauseModalProps {
   car: CarSpec;
@@ -114,6 +115,71 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             value={settings.resolutionScale}
             onChange={(resolutionScale) => onUpdateSettings({ ...settings, resolutionScale })}
           />
+
+          <div className="flex items-center justify-between">
+            <span className="text-zinc-300 font-medium">Camera View</span>
+            <select
+              data-testid="pause-camera-select"
+              value={settings.cameraView === 'orbital' ? 'chase' : settings.cameraView}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  cameraView: e.target.value as GameSettings['cameraView'],
+                })
+              }
+              className="bg-zinc-800 border border-zinc-700 text-white text-xs rounded px-2 py-1 font-semibold"
+            >
+              <option value="chase">Chase</option>
+              <option value="hood">Hood</option>
+              <option value="cockpit">Cockpit</option>
+              <option value="top-down">Top-Down</option>
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <span className="text-emerald-300 font-medium">Zen Mode</span>
+            <button
+              type="button"
+              data-testid="pause-zen-toggle"
+              onClick={() => onUpdateSettings({ ...settings, zenMode: !settings.zenMode })}
+              className={`px-2.5 py-1 rounded text-xs font-bold cursor-pointer ${
+                settings.zenMode ? 'bg-emerald-600 text-white' : 'bg-zinc-800 text-zinc-400'
+              }`}
+            >
+              {settings.zenMode ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <span className="text-sky-300 font-medium">WASM Tier</span>
+            <select
+              data-testid="pause-wasm-tier"
+              value={settings.wasmConfig?.tierOverride || 'auto'}
+              onChange={(e) => {
+                const tier = e.target.value as 'auto' | WasmHardwareTier;
+                if (tier === 'auto') {
+                  wasmSimdKernel.resetToAuto();
+                } else {
+                  const presetPages: Record<WasmHardwareTier, number> = { low: 8, balanced: 32, high: 96, ultra: 256 };
+                  const presetBatch: Record<WasmHardwareTier, number> = { low: 128, balanced: 512, high: 2048, ultra: 8192 };
+                  wasmSimdKernel.reconfigure({
+                    ...(settings.wasmConfig || wasmSimdKernel.getConfig()),
+                    tierOverride: tier,
+                    maxPages: presetPages[tier],
+                    batchCapacity: presetBatch[tier],
+                  });
+                }
+                onUpdateSettings({ ...settings, wasmConfig: wasmSimdKernel.getConfig() });
+              }}
+              className="bg-zinc-800 border border-zinc-700 text-white text-xs rounded px-2 py-1 font-semibold"
+            >
+              <option value="auto">Auto</option>
+              <option value="low">Low</option>
+              <option value="balanced">Balanced</option>
+              <option value="high">High</option>
+              <option value="ultra">Ultra</option>
+            </select>
+          </div>
 
           <div className="flex items-center justify-between">
             <span className="text-zinc-300 font-medium">Radio</span>

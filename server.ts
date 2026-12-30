@@ -4,6 +4,13 @@ import fs from 'fs';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import crypto from 'crypto';
+import { rateLimit } from 'express-rate-limit';
+import {
+  getNativeRuntimeStatus,
+  runCTelemetryEngine,
+  runCppSpatialIndex,
+  runPythonRaceAnalytics,
+} from './src/server/nativeBridge.ts';
 
 function parseCliArg(flag: string): string | null {
   const args = process.argv.slice(2);
@@ -24,7 +31,7 @@ const PORT =
       : 3000;
 const HOST = parseCliArg('--host') || '0.0.0.0';
 const MAX_PLAYERS_PER_ROOM = 32;
-const MAX_ROOMS = Number.POSITIVE_INFINITY;
+const MAX_ROOMS = 2000;
 const MAX_MSG_BYTES = 2048;
 
 interface PlayerState {
@@ -97,9 +104,8 @@ function generateRoomCode(): string {
   const len = rooms.size > 10000 ? 6 : 5;
   for (let attempt = 0; attempt < 30; attempt++) {
     let code = '';
-    const bytes = crypto.randomBytes(len);
     for (let i = 0; i < len; i++) {
-      code += chars[bytes[i] % chars.length];
+      code += chars[crypto.randomInt(0, chars.length)];
     }
     if (!rooms.has(code)) return code;
   }
@@ -355,8 +361,32 @@ async function resolveRealCarPhoto(rawQuery: string, rawBrand = ''): Promise<Cac
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '16kb' }));
+
+  const apiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 120,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+  });
+
+  const nativeLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+  });
+
+  const staticFallbackLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 300,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+  });
+
+  app.use('/api', apiLimiter);
 
   app.get('/api/rooms', (_req, res) => {
     const list = Array.from(rooms.values())
@@ -383,12 +413,75 @@ async function startServer() {
     res.json({ url: result.url, title: result.title || null });
   });
 
+  app.get('/api/car-photo-proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    if (!isValidWikimediaImageUrl(rawUrl)) {
+      res.status(400).end();
+      return;
+    }
+    try {
+      const upstream = await fetch(rawUrl, {
+        headers: { 'User-Agent': 'SIDRacingApp/1.0' },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!upstream.ok) {
+        res.status(502).end();
+        return;
+      }
+      const rawType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (rawType !== 'image/jpeg' && rawType !== 'image/png' && rawType !== 'image/webp') {
+        res.status(415).end();
+        return;
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (buf.byteLength === 0 || buf.byteLength > 2 * 1024 * 1024) {
+        res.status(413).end();
+        return;
+      }
+      res.setHeader('Content-Type', rawType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(buf);
+    } catch {
+      res.status(504).end();
+    }
+  });
+
+  app.get('/api/native/status', (_req, res) => {
+    res.json({ runtimes: getNativeRuntimeStatus() });
+  });
+
+  app.post('/api/native/telemetry', nativeLimiter, async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const speedKmh = clampNum(body.speedKmh, 0, 750, 220);
+    const massKg = clampNum(body.massKg, 600, 4000, 1450);
+    const dragCoeff = clampNum(body.dragCoeff, 0.15, 2.5, 0.62);
+    const downforceCoeff = clampNum(body.downforceCoeff, 0, 4.0, 0.85);
+    const brakeDecelMs2 = clampNum(body.brakeDecelMs2, 3, 25, 11.5);
+    const trackLengthM = clampNum(body.trackLengthM, 100, 2000000, 4000);
+    const playerProgressM = clampNum(body.playerProgressM, 0, 2000000, 0);
+    const lapTimeSec = clampNum(body.lapTimeSec, 1, 3600, 60);
+    const boostRatio = clampNum(body.boostRatio, 0, 1, 0.2);
+    const rivalProgressM = Array.isArray(body.rivalProgressM)
+      ? body.rivalProgressM.slice(0, 32).map((v) => clampNum(v, 0, 2000000, 0))
+      : [];
+
+    const [physics, spatial, analytics] = await Promise.all([
+      runCTelemetryEngine({ speedKmh, massKg, dragCoeff, downforceCoeff, brakeDecelMs2 }),
+      runCppSpatialIndex({ trackLengthM, playerProgressM, speedKmh, rivalProgressM }),
+      runPythonRaceAnalytics({ trackLengthM, lapTimeSec, speedKmh, boostRatio }),
+    ]);
+
+    res.json({ physics, spatial, analytics });
+  });
+
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size, cachedPhotos: carPhotoCache.size });
+    res.json({ ok: true, rooms: rooms.size, cachedPhotos: carPhotoCache.size, native: getNativeRuntimeStatus() });
   });
 
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(process.cwd(), 'dist');
+  const indexHtmlPath = path.resolve(distDir, 'index.html');
 
   if (!isProd || !fs.existsSync(distDir)) {
     const { createServer: createViteServer } = await import('vite');
@@ -399,8 +492,12 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get('*', staticFallbackLimiter, (_req, res) => {
+      if (!indexHtmlPath.startsWith(distDir + path.sep)) {
+        res.status(403).end();
+        return;
+      }
+      res.sendFile(indexHtmlPath);
     });
   }
 
@@ -435,6 +532,10 @@ async function startServer() {
         let room: Room | undefined;
 
         if (type === 'room:create') {
+          if (rooms.size >= MAX_ROOMS) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Server room limit reached. Try joining an existing room.' }));
+            return;
+          }
           const code = generateRoomCode();
           room = {
             code,
@@ -450,6 +551,10 @@ async function startServer() {
           const code = sanitizeRoomCode(msg.code);
           room = rooms.get(code);
           if (!room) {
+            if (rooms.size >= MAX_ROOMS) {
+              ws.send(JSON.stringify({ type: 'error', message: 'Server room limit reached. Try joining an existing room.' }));
+              return;
+            }
             room = {
               code: code || generateRoomCode(),
               trackId,
@@ -466,6 +571,10 @@ async function startServer() {
             (r) => r.trackId === trackId && r.players.size < MAX_PLAYERS_PER_ROOM
           );
           if (!room) {
+            if (rooms.size >= MAX_ROOMS) {
+              ws.send(JSON.stringify({ type: 'error', message: 'Server room limit reached. Try joining an existing room.' }));
+              return;
+            }
             const code = generateRoomCode();
             room = {
               code,
@@ -480,7 +589,7 @@ async function startServer() {
           }
         }
 
-        if (room.players.size >= MAX_PLAYERS_PER_ROOM && MAX_ROOMS !== 0) {
+        if (room.players.size >= MAX_PLAYERS_PER_ROOM) {
           ws.send(JSON.stringify({ type: 'error', message: `That room is full (max ${MAX_PLAYERS_PER_ROOM} players).` }));
           return;
         }

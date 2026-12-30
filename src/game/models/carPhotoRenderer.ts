@@ -20,6 +20,19 @@ interface OffscreenStudio {
 }
 
 let sharedStudio: OffscreenStudio | null = null;
+let studioResolutionScale = 1.0;
+
+export function setStudioResolutionScale(scale: number) {
+  const clamped = Number.isFinite(scale) ? Math.max(0.25, Math.min(2.0, scale)) : 1.0;
+  if (Math.abs(clamped - studioResolutionScale) < 0.01) return;
+  studioResolutionScale = clamped;
+  studioPortraitCache.clear();
+  if (sharedStudio) {
+    const applied = sharedStudio.isSoftwareGl ? Math.min(clamped, 1.5) : clamped;
+    sharedStudio.renderer.setPixelRatio(applied);
+    sharedStudio.renderer.setSize(320, 180, false);
+  }
+}
 
 function ensureStudio(): OffscreenStudio | null {
   if (sharedStudio) return sharedStudio;
@@ -42,8 +55,9 @@ function ensureStudio(): OffscreenStudio | null {
       preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
+    const appliedStudioScale = isSoftwareGl ? Math.min(studioResolutionScale, 1.5) : studioResolutionScale;
+    renderer.setPixelRatio(appliedStudioScale);
     renderer.setSize(320, 180, false);
-    renderer.setPixelRatio(1);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.25;

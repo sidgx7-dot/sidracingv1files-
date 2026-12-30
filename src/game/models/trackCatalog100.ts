@@ -2,11 +2,20 @@ import * as THREE from 'three';
 import type { BuiltTrack, TrackSpec, TrackCheckpoint } from './trackGenerator';
 import {
   addCitySkylineBatch,
+  addHorizonMountainRing,
+  addOuterGrandstand,
   addPalmTreeInstancedBatch,
+  addRealisticForestBatch,
   addStreetLightsSpline,
+  computeLoopSignedArea,
+  findSafeOuterBuildingPosition,
+  findSafeOuterPosition,
+  getLoopBounds,
   getNeonBillboardTexture,
+  getOutwardNormal,
   getTexturedBiomeGround,
   getWetRoughnessMap,
+  isOutsideTrackSafe,
 } from './gtaSceneryBuilder';
 
 export type TrackBiome = 'salt' | 'highway' | 'gp' | 'night-city' | 'alpine' | 'canyon' | 'coastal' | 'snow' | 'jungle';
@@ -2651,7 +2660,7 @@ function buildProceduralStrip(bp: ProceduralTrackBlueprint, isSoftwareGl: boolea
 
       if (bp.biome === 'night-city') {
         const b1 = new THREE.Mesh(towerGeo, towerMat);
-        b1.position.set(side * (TRACK_WIDTH * 0.5 + 26), 24, -24);
+        b1.position.set(side * (TRACK_WIDTH * 0.5 + 32), 24, -24);
         b1.scale.y = 0.65 + ((i * 7 + (side > 0 ? 3 : 1)) % 5) * 0.25;
         g.add(b1);
       } else if (bp.biome === 'canyon') {
@@ -2922,24 +2931,44 @@ function buildProceduralCircuit(bp: ProceduralTrackBlueprint, isSoftwareGl: bool
 
   addStreetLightsSpline(root, spline, trackWidth, isSoftwareGl ? 20 : 40, isNight ? 0x38bdf8 : 0xfef08a);
 
-  const propCount = isSoftwareGl ? 48 : 96;
+  const signedArea = computeLoopSignedArea(splinePoints);
+  const bounds = getLoopBounds(splinePoints);
+  const minClearance = barrierHalfWidth + 12;
+
+  const propCount = isSoftwareGl ? 60 : 128;
   if (bp.biome === 'night-city') {
     const skylineList: { x: number; z: number; w: number; h: number; d: number; yaw: number }[] = [];
     for (let i = 0; i < propCount; i++) {
       const t = ((i + 0.37) / propCount) % 1;
       const pt = spline.getPointAt(t);
       const tan = spline.getTangentAt(t).normalize();
-      const norm = new THREE.Vector3().crossVectors(tan, new THREE.Vector3(0, 1, 0)).normalize();
-      const side = i % 2 === 0 ? 1 : -1;
-      const pos = pt.clone().addScaledVector(norm, side * (barrierHalfWidth + 18 + ((seed + i * 19) % 34)));
-      skylineList.push({
-        x: pos.x,
-        z: pos.z,
-        w: 16 + (i % 3) * 5,
-        h: 36 + ((i * 11) % 7) * 14,
-        d: 16 + ((i + 1) % 3) * 5,
-        yaw: Math.atan2(tan.x, tan.z),
-      });
+      const outNorm = getOutwardNormal(tan, signedArea);
+      const w = 18 + (i % 3) * 6;
+      const d = 18 + ((i + 1) % 3) * 6;
+      const yaw = Math.atan2(tan.x, tan.z);
+      const desiredDist = barrierHalfWidth + 32 + ((seed + i * 19) % 42);
+      const safe = findSafeOuterBuildingPosition(
+        pt,
+        outNorm,
+        splinePoints,
+        w,
+        d,
+        yaw,
+        desiredDist,
+        minClearance + 4,
+        240,
+        1.12
+      );
+      if (safe) {
+        skylineList.push({
+          x: safe.x,
+          z: safe.z,
+          w,
+          h: 38 + ((i * 11) % 7) * 16,
+          d,
+          yaw,
+        });
+      }
     }
     addCitySkylineBatch(root, skylineList, 'vice-sunset');
   } else if (bp.biome === 'coastal' || bp.biome === 'jungle') {
@@ -2948,44 +2977,70 @@ function buildProceduralCircuit(bp: ProceduralTrackBlueprint, isSoftwareGl: bool
       const t = ((i + 0.37) / propCount) % 1;
       const pt = spline.getPointAt(t);
       const tan = spline.getTangentAt(t).normalize();
-      const norm = new THREE.Vector3().crossVectors(tan, new THREE.Vector3(0, 1, 0)).normalize();
-      const side = i % 2 === 0 ? 1 : -1;
-      const pos = pt.clone().addScaledVector(norm, side * (barrierHalfWidth + 12 + ((seed + i * 19) % 28)));
-      palms.push({ x: pos.x, z: pos.z, scale: 0.9 + (i % 4) * 0.16, yaw: i * 0.7 });
+      const outNorm = getOutwardNormal(tan, signedArea);
+      const desiredDist = barrierHalfWidth + 14 + ((seed + i * 19) % 36);
+      const safe = findSafeOuterPosition(pt, outNorm, splinePoints, desiredDist, minClearance, 160);
+      if (safe) {
+        palms.push({ x: safe.x, z: safe.z, scale: 0.92 + (i % 4) * 0.16, yaw: i * 0.7 });
+      }
     }
     addPalmTreeInstancedBatch(root, palms);
+  } else if (bp.biome === 'canyon') {
+    const rockList: { x: number; z: number; hScale: number; rot: number }[] = [];
+    for (let i = 0; i < Math.floor(propCount * 0.55); i++) {
+      const t = ((i + 0.37) / Math.floor(propCount * 0.55)) % 1;
+      const pt = spline.getPointAt(t);
+      const tan = spline.getTangentAt(t).normalize();
+      const outNorm = getOutwardNormal(tan, signedArea);
+      const offsetDist = barrierHalfWidth + 28 + ((seed + i * 19) % 52);
+      const safe = findSafeOuterPosition(pt, outNorm, splinePoints, offsetDist, minClearance + 14, 180);
+      if (safe) {
+        rockList.push({ x: safe.x, z: safe.z, hScale: 0.75 + ((i * 7) % 6) * 0.22, rot: ((seed + i) % 10) * 0.6 });
+      }
+    }
+    if (rockList.length > 0) {
+      const propGeo = new THREE.CylinderGeometry(10, 18, 28, 6);
+      const propMat = new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.9 });
+      const propInst = new THREE.InstancedMesh(propGeo, propMat, rockList.length);
+      for (let i = 0; i < rockList.length; i++) {
+        const r = rockList[i];
+        dummy.position.set(r.x, 14 * r.hScale, r.z);
+        dummy.rotation.set(0, r.rot, 0);
+        dummy.scale.set(1, r.hScale, 1);
+        dummy.updateMatrix();
+        propInst.setMatrixAt(i, dummy.matrix);
+      }
+      propInst.instanceMatrix.needsUpdate = true;
+      propInst.computeBoundingSphere();
+      root.add(propInst);
+    }
   } else {
-    const propGeo = bp.biome === 'canyon' ? new THREE.CylinderGeometry(8, 15, 24, 6) : new THREE.ConeGeometry(3.2, 10, 6);
-    const propMat = new THREE.MeshStandardMaterial({
-      color: bp.biome === 'canyon' ? 0x9a3412 : bp.biome === 'snow' ? 0xe2e8f0 : 0x14532d,
-      roughness: 0.82,
-    });
-    const propInst = new THREE.InstancedMesh(propGeo, propMat, propCount);
+    const forestList: { x: number; z: number; scale: number; yaw: number; variant?: 'pine' | 'broadleaf' }[] = [];
     for (let i = 0; i < propCount; i++) {
       const t = ((i + 0.37) / propCount) % 1;
       const pt = spline.getPointAt(t);
       const tan = spline.getTangentAt(t).normalize();
-      const norm = new THREE.Vector3().crossVectors(tan, new THREE.Vector3(0, 1, 0)).normalize();
-      const side = i % 2 === 0 ? 1 : -1;
-      const offsetDist = barrierHalfWidth + 14 + ((seed + i * 19) % 36);
-      const pos = pt.clone().addScaledVector(norm, side * offsetDist);
-      const hScale = 0.75 + ((i * 7) % 6) * 0.22;
-      const baseH = bp.biome === 'canyon' ? 12 * hScale : 5 * hScale;
-      dummy.position.set(pos.x, baseH, pos.z);
-      dummy.rotation.set(0, ((seed + i) % 10) * 0.6, 0);
-      dummy.scale.set(1, hScale, 1);
-      dummy.updateMatrix();
-      propInst.setMatrixAt(i, dummy.matrix);
+      const outNorm = getOutwardNormal(tan, signedArea);
+      const offsetDist = barrierHalfWidth + 16 + ((seed + i * 19) % 44);
+      const safe = findSafeOuterPosition(pt, outNorm, splinePoints, offsetDist, minClearance, 160);
+      if (safe) {
+        forestList.push({
+          x: safe.x,
+          z: safe.z,
+          scale: 0.85 + ((i * 7) % 6) * 0.16,
+          yaw: ((seed + i) % 14) * 0.48,
+          variant: bp.biome === 'gp' && i % 3 !== 0 ? 'broadleaf' : 'pine',
+        });
+      }
     }
-    propInst.instanceMatrix.needsUpdate = true;
-    propInst.computeBoundingSphere();
-    root.add(propInst);
+    const safeForest = forestList.filter((f) => isOutsideTrackSafe(f.x, f.z, splinePoints, minClearance));
+    addRealisticForestBatch(root, safeForest, bp.biome);
   }
+  addHorizonMountainRing(root, bounds.cx, bounds.cz, bounds.maxRadius + 240, bp.biome);
 
   const startT = 0.025;
   const startPt = spline.getPointAt(startT);
   const startTan = spline.getTangentAt(startT).normalize();
-  const startNorm = new THREE.Vector3().crossVectors(startTan, new THREE.Vector3(0, 1, 0)).normalize();
   const startHeading = Math.atan2(-startTan.x, -startTan.z);
 
   const gantryGroup = new THREE.Group();
@@ -3016,12 +3071,30 @@ function buildProceduralCircuit(bp: ProceduralTrackBlueprint, isSoftwareGl: bool
   gantryBanner.position.set(0, 6.8, -0.7);
   gantryGroup.add(gantryBanner);
 
-  const stand = new THREE.Mesh(
-    new THREE.BoxGeometry(11, 8.5, 80),
-    new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.72 })
+  const startOut = getOutwardNormal(startTan, signedArea);
+  const standYaw = Math.atan2(-startOut.z, startOut.x);
+  const standSafe = findSafeOuterBuildingPosition(
+    startPt,
+    startOut,
+    splinePoints,
+    18.5,
+    84,
+    standYaw,
+    barrierHalfWidth + 22,
+    minClearance + 4,
+    240,
+    1.05
   );
-  stand.position.set(-(trackWidth * 0.5 + 14), 4.25, -24);
-  gantryGroup.add(stand);
+  if (standSafe) {
+    addOuterGrandstand(
+      root,
+      standSafe,
+      standYaw,
+      80,
+      bp.name.toUpperCase(),
+      isNight ? '#22d3ee' : '#ef4444'
+    );
+  }
 
   const finishMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(trackWidth, 2.2).rotateX(-Math.PI / 2),
@@ -3031,13 +3104,39 @@ function buildProceduralCircuit(bp: ProceduralTrackBlueprint, isSoftwareGl: bool
   gantryGroup.add(finishMesh);
   root.add(gantryGroup);
 
-  const towerPt = startPt.clone().addScaledVector(startNorm, trackWidth * 0.5 + 14);
-  const raceTower = new THREE.Mesh(
-    new THREE.BoxGeometry(8, 22, 10),
-    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5, metalness: 0.4 })
+  const towerBaseT = (startT + 0.04) % 1;
+  const towerBasePt = spline.getPointAt(towerBaseT);
+  const towerTan = spline.getTangentAt(towerBaseT).normalize();
+  const towerOut = getOutwardNormal(towerTan, signedArea);
+  const towerYaw = Math.atan2(-towerOut.z, towerOut.x);
+  const towerSafe = findSafeOuterBuildingPosition(
+    towerBasePt,
+    towerOut,
+    splinePoints,
+    8.5,
+    10.5,
+    towerYaw,
+    barrierHalfWidth + 20,
+    minClearance + 2,
+    240,
+    1.05
   );
-  raceTower.position.set(towerPt.x, 11, towerPt.z);
-  root.add(raceTower);
+  if (towerSafe) {
+    const raceTower = new THREE.Mesh(
+      new THREE.BoxGeometry(8, 22, 10),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5, metalness: 0.4 })
+    );
+    raceTower.position.set(towerSafe.x, 11, towerSafe.z);
+    raceTower.rotation.y = towerYaw;
+    root.add(raceTower);
+    const towerDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(8.4, 3.4, 10.4),
+      new THREE.MeshStandardMaterial({ color: isNight ? 0x38bdf8 : 0x60a5fa, emissive: isNight ? 0x0284c7 : 0x1d4ed8, emissiveIntensity: 0.4, roughness: 0.2, metalness: 0.8 })
+    );
+    towerDeck.position.set(towerSafe.x, 18.2, towerSafe.z);
+    towerDeck.rotation.y = towerYaw;
+    root.add(towerDeck);
+  }
 
   const checkpoints: TrackCheckpoint[] = [];
   const checkCount = 18;

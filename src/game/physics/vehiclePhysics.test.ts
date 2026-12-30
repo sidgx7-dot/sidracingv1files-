@@ -5,10 +5,24 @@ import { TRACK_ROSTER } from '../models/trackGenerator';
 import {
   createInitialVehicleState,
   stepVehiclePhysics,
+  NITRO_RECHARGE_UNLOCK_PERCENT,
   VehicleInputs,
   AssistSettings,
 } from './vehiclePhysics';
-import { wasmSimdKernel } from './wasmSimdKernel';
+import * as THREE from 'three';
+import {
+  wasmSimdKernel,
+  detectWasmHardwareProfile,
+  buildPhysicsWasmBinary,
+} from './wasmSimdKernel';
+import {
+  computeLoopSignedArea,
+  getOutwardNormal,
+  isOutsideTrackSafe,
+  isBuildingOutsideTrackSafe,
+  findSafeOuterPosition,
+  findSafeOuterBuildingPosition,
+} from '../models/gtaSceneryBuilder';
 
 test('Initial vehicle state initializes with zero speed and idle RPM', () => {
   const spec = CAR_ROSTER[0];
@@ -298,12 +312,16 @@ test('Reverse steering flips yaw direction when moving backward', () => {
   assert.ok(state.headingRad > 0, `Reversing while steering right should rotate heading positively, got ${state.headingRad}`);
 });
 
-test('CAR_ROSTER contains 100,000 unique real-world cars with no duplicate IDs or names', () => {
-  assert.equal(CAR_ROSTER.length, 100000, `Expected exactly 100000 cars, got ${CAR_ROSTER.length}`);
+test('CAR_ROSTER contains distinct unique real-world cars with no duplicate IDs, names, or fake trims', () => {
+  assert.ok(CAR_ROSTER.length >= 300, `Expected at least 300 unique cars, got ${CAR_ROSTER.length}`);
   const idSet = new Set(CAR_ROSTER.map(c => c.id));
-  assert.equal(idSet.size, 100000, `Expected 100000 unique IDs, got ${idSet.size}`);
+  assert.equal(idSet.size, CAR_ROSTER.length, `Expected ${CAR_ROSTER.length} unique IDs, got ${idSet.size}`);
   const nameSet = new Set(CAR_ROSTER.map(c => `${c.brand} ${c.name}`.toLowerCase()));
-  assert.equal(nameSet.size, 100000, `Expected 100000 unique brand+name pairs, got ${nameSet.size}`);
+  assert.equal(nameSet.size, CAR_ROSTER.length, `Expected ${CAR_ROSTER.length} unique brand+name pairs, got ${nameSet.size}`);
+  const syntheticPattern = /\b(MY2[0-9] Spec|S0\d{3}|Paddock Spec|Apex Telemetry|Atelier Bespoke|Le Mans Reserve|Daytona Package|Spa 24H Spec)\b/;
+  for (const car of CAR_ROSTER) {
+    assert.ok(!syntheticPattern.test(car.name), `Found synthetic trim suffix in ${car.brand} ${car.name}`);
+  }
 });
 
 test('Rust/WASM + C-style SoA SIMD physics kernel compiles, validates, and matches SI aero math', () => {
@@ -323,6 +341,31 @@ test('Rust/WASM + C-style SoA SIMD physics kernel compiles, validates, and match
   wasmSimdKernel.downforceArea[0] = 1.2;
   wasmSimdKernel.stepSoAAeroAndSpeedBatch(4, 1 / 60, 0.998);
   assert.ok(wasmSimdKernel.getWasmUpdatedSpeed(0) < 100 && wasmSimdKernel.getWasmUpdatedSpeed(0) > 95);
+
+  assert.ok(status.initialPages >= 1 && status.maxPages >= status.initialPages);
+  assert.ok(status.batchCapacity >= 128);
+  assert.ok(status.maxMemoryMB > 0);
+
+  const lowProfile = detectWasmHardwareProfile({ cores: 2, deviceMemoryGB: 2, jsHeapLimitBytes: 512 * 1024 * 1024 });
+  const balProfile = detectWasmHardwareProfile({ cores: 4, deviceMemoryGB: 4, jsHeapLimitBytes: 2048 * 1024 * 1024 });
+  const highProfile = detectWasmHardwareProfile({ cores: 8, deviceMemoryGB: 8, jsHeapLimitBytes: 4096 * 1024 * 1024 });
+  const ultraProfile = detectWasmHardwareProfile({ cores: 16, deviceMemoryGB: 8, jsHeapLimitBytes: 4096 * 1024 * 1024 });
+
+  assert.equal(lowProfile.tier, 'low');
+  assert.equal(balProfile.tier, 'balanced');
+  assert.equal(highProfile.tier, 'high');
+  assert.equal(ultraProfile.tier, 'ultra');
+  assert.ok(lowProfile.maxPages < balProfile.maxPages);
+  assert.ok(balProfile.maxPages < highProfile.maxPages);
+  assert.ok(highProfile.maxPages <= ultraProfile.maxPages);
+  assert.ok(lowProfile.batchCapacity < balProfile.batchCapacity);
+  assert.ok(balProfile.batchCapacity < highProfile.batchCapacity);
+  assert.ok(highProfile.batchCapacity < ultraProfile.batchCapacity);
+
+  for (const p of [lowProfile, balProfile, highProfile, ultraProfile]) {
+    const bin = buildPhysicsWasmBinary(p.initialPages, p.maxPages);
+    assert.equal(WebAssembly.validate(bin as BufferSource), true);
+  }
 });
 
 test('TRACK_ROSTER contains 100 unique global maps with no duplicate IDs or names', () => {
@@ -472,4 +515,193 @@ test('Handbrake or trail-braking induces controllable on-demand oversteer drift'
   assert.ok(maxDriftDeg > 7, `Expected meaningful oversteer drift angle > 7 deg, got ${maxDriftDeg}`);
 });
 
+test('Nitro locks OFF when depleted until recharged to unlock threshold', () => {
+  const spec = CAR_ROSTER[0];
+  let state = createInitialVehicleState(spec);
+  state.velZ = -40;
+  state.nitroPercent = 4;
 
+  const assists: AssistSettings = {
+    absEnabled: true,
+    tcsEnabled: true,
+    espEnabled: true,
+    steeringAssist: true,
+    transmission: 'auto',
+    speedUnit: 'kmh',
+  };
+
+  const boostInputs: VehicleInputs = {
+    throttle: 1.0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+    nitro: true,
+    shiftUp: false,
+    shiftDown: false,
+  };
+
+  for (let i = 0; i < 20 && !state.nitroDepleted; i++) {
+    state = stepVehiclePhysics(state, boostInputs, spec, assists, 0.05);
+  }
+  assert.equal(state.nitroDepleted, true, 'Nitro should enter depleted lockout when drained to 0%');
+  assert.equal(state.nitroPercent, 0, 'Nitro percent should clamp cleanly to 0%');
+  assert.equal(state.isBoosting, false, 'Nitro should be OFF once depleted');
+
+  while (state.nitroPercent < NITRO_RECHARGE_UNLOCK_PERCENT - 1) {
+    state = stepVehiclePhysics(state, boostInputs, spec, assists, 0.05);
+    assert.equal(state.nitroDepleted, true, `Nitro should stay locked at ${state.nitroPercent.toFixed(1)}%`);
+    assert.equal(state.isBoosting, false, `Nitro must not flicker ON at ${state.nitroPercent.toFixed(1)}%`);
+  }
+
+  for (let i = 0; i < 15 && state.nitroDepleted; i++) {
+    state = stepVehiclePhysics(state, boostInputs, spec, assists, 0.05);
+  }
+  assert.equal(state.nitroDepleted, false, 'Nitro should unlock once recharged past threshold');
+
+  state = stepVehiclePhysics(state, boostInputs, spec, assists, 0.05);
+  assert.equal(state.isBoosting, true, 'Nitro should boost again after recharging to unlock threshold');
+});
+
+test('wasmSimdKernel supports live user reconfiguration and resetToAuto', () => {
+  const baseDrag = wasmSimdKernel.computeAeroDrag(60, 0.3, 2.0);
+  const updated = wasmSimdKernel.reconfigure({
+    tierOverride: 'high',
+    maxPages: 64,
+    batchCapacity: 1024,
+    aeroDragScale: 1.5,
+    limiterAggression: 1.6,
+  });
+  assert.equal(updated.wasmActive, true);
+  assert.equal(updated.maxPages, 64);
+  assert.equal(updated.batchCapacity, 1024);
+  assert.equal(updated.tierOverride, 'high');
+  assert.ok(Math.abs(updated.aeroDragScale - 1.5) < 1e-6);
+  assert.ok(Math.abs(updated.limiterAggression - 1.6) < 1e-6);
+
+  const scaledDrag = wasmSimdKernel.computeAeroDrag(60, 0.3, 2.0);
+  assert.ok(Math.abs(scaledDrag - baseDrag * 1.5) < 1e-2, 'Aero drag should scale by aeroDragScale');
+
+  const restored = wasmSimdKernel.resetToAuto();
+  assert.equal(restored.tierOverride, 'auto');
+  assert.equal(restored.aeroDragScale, 1.0);
+  assert.equal(restored.limiterAggression, 1.0);
+});
+
+test('Outer-only spatial placement helpers reject interior and on-track coordinates', () => {
+  const squareLoop = [
+    new THREE.Vector3(-100, 0, 100),
+    new THREE.Vector3(-100, 0, -100),
+    new THREE.Vector3(100, 0, -100),
+    new THREE.Vector3(100, 0, 100),
+  ];
+  const signedArea = computeLoopSignedArea(squareLoop);
+  assert.equal(isOutsideTrackSafe(0, 0, squareLoop, 12), false, 'Center of loop must be rejected');
+  assert.equal(isOutsideTrackSafe(100, 0, squareLoop, 12), false, 'Point on track edge must be rejected');
+  assert.equal(isOutsideTrackSafe(130, 0, squareLoop, 12), true, 'Point safely outside loop must pass');
+
+  const outNorm = getOutwardNormal(new THREE.Vector3(0, 0, -1), signedArea);
+  assert.ok(outNorm.x < -0.9, 'Outward normal on left edge going -Z should point toward -X');
+
+  const placed = findSafeOuterPosition(
+    new THREE.Vector3(-100, 0, 0),
+    outNorm,
+    squareLoop,
+    24,
+    18,
+    100
+  );
+  assert.ok(placed !== null, 'Safe outer position should be found');
+  assert.ok(isOutsideTrackSafe(placed!.x, placed!.z, squareLoop, 18), 'Placed prop must be safely outside loop');
+
+  assert.equal(
+    isBuildingOutsideTrackSafe(-130, 0, 32, 32, Math.PI / 4, squareLoop, 14, 1.12),
+    false,
+    'Building whose center is outside must still be rejected if its rotated podium corner clips the road clearance'
+  );
+  const safeBldg = findSafeOuterBuildingPosition(
+    new THREE.Vector3(-100, 0, 0),
+    outNorm,
+    squareLoop,
+    32,
+    32,
+    Math.PI / 4,
+    28,
+    14,
+    200,
+    1.12
+  );
+  assert.ok(safeBldg !== null, 'Safe outer building position should be found');
+  assert.equal(
+    isBuildingOutsideTrackSafe(safeBldg!.x, safeBldg!.z, 32, 32, Math.PI / 4, squareLoop, 14, 1.12),
+    true,
+    'Every corner of a placed building podium must stay completely outside road clearance'
+  );
+});
+
+test('Automatic gearbox downshifts eagerly on braking and drops RPM crisply on upshift', () => {
+  const spec = CAR_ROSTER.find((c) => c.gearRatios.length >= 6 && c.idleRpm > 0)!;
+  assert.ok(spec, 'Expected a multi-gear ICE car in CAR_ROSTER');
+
+  const assists: AssistSettings = {
+    absEnabled: true,
+    tcsEnabled: true,
+    espEnabled: true,
+    steeringAssist: true,
+    transmission: 'auto',
+    speedUnit: 'kmh',
+  };
+
+  let state = createInitialVehicleState(spec);
+  const fullGas: VehicleInputs = {
+    throttle: 1.0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+    nitro: false,
+    shiftUp: false,
+    shiftDown: false,
+  };
+
+  let sawUpshiftRpmDrop = false;
+  for (let i = 0; i < 600 && state.currentGear < 4; i++) {
+    const prevGear = state.currentGear;
+    const prevRpm = state.rpm;
+    state = stepVehiclePhysics(state, fullGas, spec, assists, 0.016);
+    if (state.currentGear > prevGear) {
+      assert.equal(state.shiftDirection, 1, 'Upshift should set shiftDirection to 1');
+      let minPostShiftRpm = state.rpm;
+      for (let j = 0; j < 12; j++) {
+        state = stepVehiclePhysics(state, fullGas, spec, assists, 0.016);
+        if (state.rpm < minPostShiftRpm) minPostShiftRpm = state.rpm;
+      }
+      if (minPostShiftRpm < prevRpm * 0.9) {
+        sawUpshiftRpmDrop = true;
+      }
+    }
+  }
+  assert.ok(state.currentGear >= 4, `Expected car to upshift to at least 4th gear, got ${state.currentGear}`);
+  assert.ok(sawUpshiftRpmDrop, 'Upshifting should drop RPM cleanly into the next gear');
+
+  const peakGear = state.currentGear;
+  const hardBrake: VehicleInputs = {
+    throttle: 0,
+    brake: 1.0,
+    steer: 0,
+    handbrake: false,
+    nitro: false,
+    shiftUp: false,
+    shiftDown: false,
+  };
+
+  let sawDownshift = false;
+  for (let i = 0; i < 200; i++) {
+    const prevGear = state.currentGear;
+    state = stepVehiclePhysics(state, hardBrake, spec, assists, 0.016);
+    if (state.currentGear < prevGear && state.currentGear > 0) {
+      sawDownshift = true;
+      assert.equal(state.shiftDirection, -1, 'Downshift should set shiftDirection to -1');
+    }
+  }
+  assert.ok(sawDownshift, 'Braking must automatically trigger downshifts');
+  assert.ok(state.currentGear < peakGear, `Expected gear to drop below ${peakGear} while braking, got ${state.currentGear}`);
+});

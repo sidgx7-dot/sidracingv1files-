@@ -13,6 +13,7 @@ export interface RemotePlayer {
   isBoosting: boolean;
   finished: boolean;
   finishTimeMs: number | null;
+  lastUpdateMs?: number;
 }
 
 export interface RoomSnapshot {
@@ -38,11 +39,21 @@ class MultiplayerClient {
   private ws: WebSocket | null = null;
   private listeners = new Set<Listener>();
   private lastStateSentMs = 0;
+  private lastSentX = NaN;
+  private lastSentZ = NaN;
+  private lastSentHeading = NaN;
+  private lastSentSpeed = NaN;
+  private lastSentBoost = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer: number | null = null;
+  private manualDisconnect = false;
 
   public connected = false;
+  public reconnecting = false;
   public playerId: string | null = null;
   public room: RoomSnapshot | null = null;
   public errorMessage: string | null = null;
+  public lastPacketRateHz = 0;
   public remotePlayers = new Map<string, RemotePlayer>();
   public onRaceStart: ((trackId: string, startTimeMs: number) => void) | null = null;
   public onRoomEvent:
@@ -75,7 +86,14 @@ class MultiplayerClient {
 
         ws.onopen = () => {
           clearTimeout(timer);
+          if (this.reconnectTimer !== null) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+          }
           this.connected = true;
+          this.reconnecting = false;
+          this.reconnectAttempts = 0;
+          this.manualDisconnect = false;
           this.errorMessage = null;
           this.emit();
           resolve();
@@ -89,6 +107,15 @@ class MultiplayerClient {
           clearTimeout(timer);
           this.connected = false;
           this.ws = null;
+          if (!this.manualDisconnect && this.room && this.reconnectAttempts < 5) {
+            this.reconnecting = true;
+            const delayMs = Math.min(8000, 600 * Math.pow(1.8, this.reconnectAttempts));
+            this.reconnectAttempts++;
+            this.reconnectTimer = window.setTimeout(() => {
+              this.reconnectTimer = null;
+              this.connect().catch(() => {});
+            }, delayMs);
+          }
           this.emit();
         };
 
@@ -171,6 +198,7 @@ class MultiplayerClient {
           existing.speedKmh = msg.speedKmh;
           existing.progressM = msg.progressM;
           existing.isBoosting = msg.isBoosting;
+          existing.lastUpdateMs = performance.now();
         }
         return;
       }
@@ -216,10 +244,21 @@ class MultiplayerClient {
   }
 
   leaveRoom() {
+    this.manualDisconnect = true;
+    this.reconnecting = false;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     const prevCode = this.room?.code;
     this.send({ type: 'room:leave' });
     this.room = null;
     this.remotePlayers.clear();
+    this.lastSentX = NaN;
+    this.lastSentZ = NaN;
+    this.lastSentHeading = NaN;
+    this.lastSentSpeed = NaN;
+    this.lastPacketRateHz = 0;
     this.onRoomEvent?.('left', null, prevCode);
     this.emit();
   }
@@ -235,9 +274,46 @@ class MultiplayerClient {
   }) {
     if (!this.room || !this.connected) return;
     const now = performance.now();
-    if (now - this.lastStateSentMs < 16) return;
+    const isMoving = state.speedKmh > 1.0;
+    const minIntervalMs = isMoving ? 50 : 220;
+    const elapsedMs = now - this.lastStateSentMs;
+    if (elapsedMs < minIntervalMs) return;
+
+    const qx = Math.round(state.posX * 100) / 100;
+    const qy = Math.round(state.posY * 100) / 100;
+    const qz = Math.round(state.posZ * 100) / 100;
+    const qh = Math.round(state.headingRad * 1000) / 1000;
+    const qs = Math.round(state.speedKmh * 10) / 10;
+    const qp = Math.round(state.progressM * 10) / 10;
+
+    if (
+      elapsedMs < 600 &&
+      Math.abs(qx - this.lastSentX) < 0.04 &&
+      Math.abs(qz - this.lastSentZ) < 0.04 &&
+      Math.abs(qh - this.lastSentHeading) < 0.01 &&
+      Math.abs(qs - this.lastSentSpeed) < 0.5 &&
+      state.isBoosting === this.lastSentBoost
+    ) {
+      return;
+    }
+
+    this.lastPacketRateHz = elapsedMs > 0 ? Math.min(60, Math.round(1000 / elapsedMs)) : 20;
     this.lastStateSentMs = now;
-    this.send({ type: 'player:state', ...state });
+    this.lastSentX = qx;
+    this.lastSentZ = qz;
+    this.lastSentHeading = qh;
+    this.lastSentSpeed = qs;
+    this.lastSentBoost = state.isBoosting;
+    this.send({
+      type: 'player:state',
+      posX: qx,
+      posY: qy,
+      posZ: qz,
+      headingRad: qh,
+      speedKmh: qs,
+      progressM: qp,
+      isBoosting: state.isBoosting,
+    });
   }
 
   sendFinish(timeMs: number) {

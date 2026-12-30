@@ -25,6 +25,8 @@ import { RacingHud, JoystickPosition } from './components/RacingHud';
 import { PauseModal } from './components/PauseModal';
 import { VictoryModal } from './components/VictoryModal';
 import { MusicPlayerWidget } from './components/MusicPlayerWidget';
+import { setStudioResolutionScale } from './game/models/carPhotoRenderer';
+import { wasmSimdKernel } from './game/physics/wasmSimdKernel';
 import {
   auth,
   signInWithGoogle,
@@ -112,6 +114,10 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, []);
 
+  useEffect(() => {
+    setStudioResolutionScale(settings.resolutionScale);
+  }, [settings.resolutionScale]);
+
   const [currentLapTimeMs, setCurrentLapTimeMs] = useState<number>(0);
   const [currentSector, setCurrentSector] = useState<1 | 2 | 3>(1);
   const [lastSectorDeltaMs, setLastSectorDeltaMs] = useState<number | null>(null);
@@ -136,6 +142,7 @@ export default function App() {
   const resumeSnapshotRef = useRef<CloudRaceSnapshot | null>(null);
   const fpsValueRef = useRef<HTMLSpanElement | null>(null);
   const lastCloudDigestRef = useRef<string>('');
+  const cloudWriteBlockedUntilRef = useRef<number>(0);
   const syncToastTimerRef = useRef<number | null>(null);
 
   const latestRef = useRef({
@@ -179,6 +186,7 @@ export default function App() {
     async (overrideInRace?: boolean, force = false) => {
       const ctx = latestRef.current;
       if (!ctx.user) return;
+      if (!force && Date.now() < cloudWriteBlockedUntilRef.current) return;
       const inRace = typeof overrideInRace === 'boolean' ? overrideInRace : ctx.gameState === 'playing';
       const raceSnap = inRace && getSnapshotRef.current ? getSnapshotRef.current() : undefined;
       const digest = JSON.stringify({
@@ -241,10 +249,15 @@ export default function App() {
           inRace,
           race: raceSnap,
         });
+        cloudWriteBlockedUntilRef.current = 0;
         if (force || inRace) {
           flashCloudLabel(getTranslations(ctx.settings.language).cloudSaved);
         }
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('Missing or insufficient permissions')) {
+          cloudWriteBlockedUntilRef.current = Date.now() + 30000;
+        }
         console.error('Cloud save failed', err);
       }
     },
@@ -474,6 +487,9 @@ export default function App() {
     soundEngine.setSfxVolume(settings.sfxVolume);
     musicEngine.setMasterVolume(settings.masterVolume);
     musicEngine.setMuted(settings.masterVolume === 0);
+    if (settings.radioEnabled) {
+      void musicEngine.initRealSongs();
+    }
 
     const kickOffMusic = () => {
       if (!latestRef.current.settings.radioEnabled) {
@@ -673,11 +689,24 @@ export default function App() {
     setTrackPoints(pts);
   }, []);
 
+  useEffect(() => {
+    if (settings.wasmConfig) {
+      wasmSimdKernel.reconfigure(settings.wasmConfig);
+    }
+  }, [settings.wasmConfig]);
+
   const handleCycleCamera = useCallback(() => {
-    const cameraOrder: ('chase' | 'hood' | 'cockpit')[] = ['chase', 'hood', 'cockpit'];
-    const currentIdx = cameraOrder.indexOf(settings.cameraView as 'chase' | 'hood' | 'cockpit');
+    const cameraOrder: ('chase' | 'hood' | 'cockpit' | 'top-down')[] = ['chase', 'hood', 'cockpit', 'top-down'];
+    const currentIdx = cameraOrder.indexOf(settings.cameraView as 'chase' | 'hood' | 'cockpit' | 'top-down');
     const nextCam = cameraOrder[(currentIdx + 1) % cameraOrder.length];
     const updated = { ...settings, cameraView: nextCam };
+    setSettings(updated);
+    saveGameSettings(updated);
+    window.setTimeout(() => void pushCloudSave(undefined, true), 50);
+  }, [settings, pushCloudSave]);
+
+  const handleToggleZenMode = useCallback(() => {
+    const updated = { ...settings, zenMode: !settings.zenMode };
     setSettings(updated);
     saveGameSettings(updated);
     window.setTimeout(() => void pushCloudSave(undefined, true), 50);
@@ -724,6 +753,11 @@ export default function App() {
         }
       } else if (k === 'c' && gameState === 'playing') {
         handleCycleCamera();
+      } else if (k === 'h' && gameState === 'playing') {
+        const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+          handleToggleZenMode();
+        }
       } else if (k === 'z' && gameState === 'playing') {
         handleToggleZoom();
       } else if (k === 'r' && (gameState === 'playing' || gameState === 'paused')) {
@@ -743,6 +777,7 @@ export default function App() {
     handlePauseGame,
     handleResumeGame,
     handleCycleCamera,
+    handleToggleZenMode,
     handleToggleZoom,
     handleRestartLap,
     handleToggleHeadlights,
@@ -847,6 +882,7 @@ export default function App() {
           onCycleCamera={handleCycleCamera}
           onToggleMute={handleToggleMute}
           onToggleHeadlights={handleToggleHeadlights}
+          onToggleZenMode={handleToggleZenMode}
           onToggleTouchControls={handleToggleTouchControls}
           onTouchInput={handleTouchInput}
           cameraZoomFactor={cameraZoomFactor}
@@ -900,22 +936,26 @@ export default function App() {
         </div>
       )}
 
-      <div
-        data-testid="fps-meter"
-        className={`fixed left-3 z-40 pointer-events-none select-none px-2 py-0.5 rounded-md bg-zinc-950/90 border border-zinc-700/80 shadow-lg font-mono text-[10px] font-bold tracking-wider tabular-nums ${
-          gameState === 'playing' ? 'top-[116px] max-sm:top-[76px]' : 'top-[86px]'
-        }`}
-      >
-        <span ref={fpsValueRef} style={{ color: '#34d399' }}>
-          -- FPS
-        </span>
-      </div>
+      {!(gameState === 'playing' && settings.zenMode) && (
+        <div
+          data-testid="fps-meter"
+          className={`fixed left-3 z-40 pointer-events-none select-none px-2 py-0.5 rounded-md bg-zinc-950/90 border border-zinc-700/80 shadow-lg font-mono text-[10px] font-bold tracking-wider tabular-nums ${
+            gameState === 'playing' ? 'top-[116px] max-sm:top-[76px]' : 'top-[86px]'
+          }`}
+        >
+          <span ref={fpsValueRef} style={{ color: '#34d399' }}>
+            -- FPS
+          </span>
+        </div>
+      )}
 
       {settings.radioEnabled ? (
-        <MusicPlayerWidget
-          inRace={gameState === 'playing'}
-          onDisableRadio={() => applyRadioSetting(false)}
-        />
+        !(gameState === 'playing' && settings.zenMode) && (
+          <MusicPlayerWidget
+            inRace={gameState === 'playing'}
+            onDisableRadio={() => applyRadioSetting(false)}
+          />
+        )
       ) : (
         gameState === 'title' && (
           <button

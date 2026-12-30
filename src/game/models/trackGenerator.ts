@@ -2,13 +2,22 @@ import * as THREE from 'three';
 import { build95ExtraTracks } from './trackCatalog100';
 import {
   addCitySkylineBatch,
+  addHorizonMountainRing,
+  addOuterGrandstand,
   addPalmTreeInstancedBatch,
+  addRealisticForestBatch,
   addStreetLightsSpline,
+  computeLoopSignedArea,
+  findSafeOuterBuildingPosition,
+  findSafeOuterPosition,
   getBeachSandTexture,
+  getLoopBounds,
   getNeonBillboardTexture,
   getOceanWaterTexture,
+  getOutwardNormal,
   getTexturedBiomeGround,
   getWetRoughnessMap,
+  isOutsideTrackSafe,
 } from './gtaSceneryBuilder';
 
 export interface TrackCheckpoint {
@@ -394,74 +403,90 @@ export function generateApexCircuit(isSoftwareGl: boolean = false): BuiltTrack {
   terrain.position.y = -0.02;
   root.add(terrain);
 
-  const standGroup = new THREE.Group();
-  const standBase = new THREE.Mesh(
-    new THREE.BoxGeometry(12, 7.5, 96),
-    new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65 })
-  );
-  standBase.position.set(-trackWidth * 0.5 - 14, 3.75, -80);
-  standGroup.add(standBase);
-  const standRoof = new THREE.Mesh(
-    new THREE.BoxGeometry(16, 0.7, 98),
-    new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4, metalness: 0.25 })
-  );
-  standRoof.position.set(-trackWidth * 0.5 - 12.5, 9.8, -80);
-  standRoof.rotation.z = -0.14;
-  standGroup.add(standRoof);
-  const standSign = new THREE.Mesh(
-    new THREE.PlaneGeometry(52, 4.2),
-    new THREE.MeshBasicMaterial({ map: getNeonBillboardTexture('SILVERSTONE APEX GP', '#ef4444') })
-  );
-  standSign.rotation.y = Math.PI / 2;
-  standSign.position.set(-trackWidth * 0.5 - 7.8, 7.6, -80);
-  standGroup.add(standSign);
-  root.add(standGroup);
+  const signedArea = computeLoopSignedArea(splinePoints);
+  const bounds = getLoopBounds(splinePoints);
+  const minClearance = trackWidth * 0.5 + curbWidth + 16;
 
-  const pitTower = new THREE.Mesh(
-    new THREE.BoxGeometry(10, 26, 12),
-    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4, metalness: 0.5 })
+  const standT = 0.06;
+  const standBasePt = trackSpline.getPointAt(standT);
+  const standTan = trackSpline.getTangentAt(standT).normalize();
+  const standOut = getOutwardNormal(standTan, signedArea);
+  const standYaw = Math.atan2(-standOut.z, standOut.x);
+  const standRoadClear = trackWidth * 0.5 + curbWidth + 12;
+  const standPos = findSafeOuterBuildingPosition(
+    standBasePt,
+    standOut,
+    splinePoints,
+    18.5,
+    100,
+    standYaw,
+    trackWidth * 0.5 + 22,
+    standRoadClear,
+    220,
+    1.05
   );
-  pitTower.position.set(trackWidth * 0.5 + 14, 13, -30);
-  root.add(pitTower);
+  if (standPos) {
+    addOuterGrandstand(root, standPos, standYaw, 96, 'SILVERSTONE APEX GP', '#ef4444');
+  }
+
+  const towerT = 0.012;
+  const towerBasePt = trackSpline.getPointAt(towerT);
+  const towerTan = trackSpline.getTangentAt(towerT).normalize();
+  const towerOut = getOutwardNormal(towerTan, signedArea);
+  const towerYaw = Math.atan2(-towerOut.z, towerOut.x);
+  const towerPos = findSafeOuterBuildingPosition(
+    towerBasePt,
+    towerOut,
+    splinePoints,
+    10.4,
+    12.4,
+    towerYaw,
+    trackWidth * 0.5 + 20,
+    standRoadClear,
+    220,
+    1.05
+  );
+  if (towerPos) {
+    const pitTower = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 26, 12),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4, metalness: 0.5 })
+    );
+    pitTower.position.set(towerPos.x, 13, towerPos.z);
+    pitTower.rotation.y = Math.atan2(-towerOut.z, towerOut.x);
+    root.add(pitTower);
+    const towerGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(10.3, 4.2, 12.3),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.45, roughness: 0.15, metalness: 0.85 })
+    );
+    towerGlass.position.set(towerPos.x, 21.5, towerPos.z);
+    towerGlass.rotation.y = Math.atan2(-towerOut.z, towerOut.x);
+    root.add(towerGlass);
+  }
 
   addStreetLightsSpline(root, trackSpline, trackWidth, isSoftwareGl ? 22 : 44, 0xfff7ed);
 
-  const treeTrunkGeo = new THREE.CylinderGeometry(0.25, 0.4, 4.5, 6);
-  const treeCrownGeo = new THREE.ConeGeometry(2.8, 7.8, 6);
-  const treeTrunkInst = new THREE.InstancedMesh(
-    treeTrunkGeo,
-    new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.9 }),
-    isSoftwareGl ? 36 : 84
-  );
-  const treeCrownInst = new THREE.InstancedMesh(
-    treeCrownGeo,
-    new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.8 }),
-    isSoftwareGl ? 36 : 84
-  );
-  const tDummy = new THREE.Object3D();
-  const totalTrees = isSoftwareGl ? 36 : 84;
-  for (let i = 0; i < totalTrees; i++) {
-    const t = ((i + 0.2) / totalTrees) % 1;
+  const treePlacements: { x: number; z: number; scale: number; yaw: number; variant?: 'pine' | 'broadleaf' }[] = [];
+  const outerRingCount = isSoftwareGl ? 72 : 168;
+  for (let i = 0; i < outerRingCount; i++) {
+    const t = ((i + 0.23) / outerRingCount) % 1;
     const pt = trackSpline.getPointAt(t);
     const tan = trackSpline.getTangentAt(t).normalize();
-    const norm = new THREE.Vector3().crossVectors(tan, new THREE.Vector3(0, 1, 0)).normalize();
-    const side = i % 2 === 0 ? 1 : -1;
-    const p = pt.clone().addScaledVector(norm, side * (trackWidth * 0.5 + 22 + (i % 5) * 9));
-    const s = 0.85 + (i % 4) * 0.18;
-    tDummy.position.set(p.x, 2.2 * s, p.z);
-    tDummy.scale.set(s, s, s);
-    tDummy.updateMatrix();
-    treeTrunkInst.setMatrixAt(i, tDummy.matrix);
-    tDummy.position.set(p.x, 6.2 * s, p.z);
-    tDummy.updateMatrix();
-    treeCrownInst.setMatrixAt(i, tDummy.matrix);
+    const outNorm = getOutwardNormal(tan, signedArea);
+    const dist = trackWidth * 0.5 + 24 + (i % 6) * 14;
+    const safe = findSafeOuterPosition(pt, outNorm, splinePoints, dist, minClearance, 160);
+    if (safe) {
+      treePlacements.push({
+        x: safe.x + Math.sin(i * 3.1) * 4,
+        z: safe.z + Math.cos(i * 2.7) * 4,
+        scale: 0.85 + (i % 5) * 0.2,
+        yaw: i * 1.13,
+        variant: i % 4 === 0 ? 'pine' : 'broadleaf',
+      });
+    }
   }
-  treeTrunkInst.instanceMatrix.needsUpdate = true;
-  treeCrownInst.instanceMatrix.needsUpdate = true;
-  treeTrunkInst.computeBoundingSphere();
-  treeCrownInst.computeBoundingSphere();
-  root.add(treeTrunkInst);
-  root.add(treeCrownInst);
+  const safeForest = treePlacements.filter((t) => isOutsideTrackSafe(t.x, t.z, splinePoints, minClearance));
+  addRealisticForestBatch(root, safeForest, 'gp');
+  addHorizonMountainRing(root, bounds.cx, bounds.cz, bounds.maxRadius + 240, 'gp');
 
   const gantryGeo = new THREE.BoxGeometry(trackWidth + 6, 1.4, 1.0);
   const gantryMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.5 });
@@ -563,26 +588,35 @@ export function generateTokyoWanganCircuit(isSoftwareGl: boolean = false): Built
   water.position.y = -0.55;
   root.add(water);
 
-  const buildingCount = isSoftwareGl ? 40 : 90;
+  const signedArea = computeLoopSignedArea(splinePoints);
+  const bounds = getLoopBounds(splinePoints);
+  const roadClearance = trackWidth * 0.5 + curbWidth + 14;
+
+  const buildingCount = isSoftwareGl ? 56 : 120;
   const skylinePlacements: { x: number; z: number; w: number; h: number; d: number; yaw: number; colorHex?: number }[] = [];
   for (let i = 0; i < buildingCount; i++) {
     const t = ((i + 0.15) / buildingCount) % 1;
     const pt = trackSpline.getPointAt(t);
     const tan = trackSpline.getTangentAt(t).normalize();
-    const norm = new THREE.Vector3().crossVectors(tan, new THREE.Vector3(0, 1, 0)).normalize();
-    const side = i % 2 === 0 ? 1 : -1;
-    const dist = trackWidth * 0.5 + 24 + (i % 6) * 14;
-    const pos = pt.clone().addScaledVector(norm, side * dist);
-    skylinePlacements.push({
-      x: pos.x,
-      z: pos.z,
-      w: 18 + (i % 3) * 6,
-      h: 46 + (i % 7) * 18,
-      d: 18 + ((i + 1) % 3) * 6,
-      yaw: Math.atan2(tan.x, tan.z),
-    });
+    const outNorm = getOutwardNormal(tan, signedArea);
+    const w = 20 + (i % 3) * 8;
+    const d = 20 + ((i + 1) % 3) * 8;
+    const yaw = Math.atan2(tan.x, tan.z);
+    const dist = trackWidth * 0.5 + 34 + (i % 6) * 20;
+    const pos = findSafeOuterBuildingPosition(pt, outNorm, splinePoints, w, d, yaw, dist, roadClearance, 240, 1.12);
+    if (pos) {
+      skylinePlacements.push({
+        x: pos.x,
+        z: pos.z,
+        w,
+        h: 48 + (i % 7) * 22,
+        d,
+        yaw,
+      });
+    }
   }
   addCitySkylineBatch(root, skylinePlacements, 'tokyo-night');
+  addHorizonMountainRing(root, bounds.cx, bounds.cz, bounds.maxRadius + 300, 'night-city');
   addStreetLightsSpline(root, trackSpline, trackWidth, isSoftwareGl ? 24 : 52, 0x38bdf8);
 
   const tokyoBanner = new THREE.Mesh(
@@ -666,47 +700,47 @@ export function generateAlpineTougeCircuit(isSoftwareGl: boolean = false): Built
   root.add(terrain);
   addStreetLightsSpline(root, trackSpline, trackWidth, isSoftwareGl ? 18 : 36, 0xfef08a);
 
-  const pineCount = isSoftwareGl ? 30 : 90;
-  const pineTrunkGeo = new THREE.CylinderGeometry(0.25, 0.4, 4.0, 5);
-  const pineConeGeo = new THREE.ConeGeometry(2.2, 7.0, 6);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3f2e21, roughness: 0.9 });
-  const coneMat = new THREE.MeshStandardMaterial({ color: 0x14532d, roughness: 0.85 });
+  const signedArea = computeLoopSignedArea(splinePoints);
+  const bounds = getLoopBounds(splinePoints);
+  const minClearance = trackWidth * 0.5 + curbWidth + 14;
 
-  const trunkInstanced = new THREE.InstancedMesh(pineTrunkGeo, trunkMat, pineCount);
-  const coneInstanced = new THREE.InstancedMesh(pineConeGeo, coneMat, pineCount);
-
-  const dummy = new THREE.Object3D();
-  let planted = 0;
-  for (let i = 0; i < pineCount * 3 && planted < pineCount; i++) {
-    const rx = (Math.random() - 0.5) * 600;
-    const rz = (Math.random() - 0.5) * 600;
-
-    let tooClose = false;
-    for (let k = 0; k < waypoints.length; k++) {
-      if (Math.hypot(rx - waypoints[k].x, rz - waypoints[k].z) < trackWidth + 12) {
-        tooClose = true;
-        break;
-      }
-    }
-    if (!tooClose) {
-      const s = 0.8 + Math.random() * 0.5;
-      dummy.position.set(rx, 2.0 * s, rz);
-      dummy.scale.set(s, s, s);
-      dummy.updateMatrix();
-      trunkInstanced.setMatrixAt(planted, dummy.matrix);
-
-      dummy.position.set(rx, 5.5 * s, rz);
-      dummy.updateMatrix();
-      coneInstanced.setMatrixAt(planted, dummy.matrix);
-      planted++;
+  const forestList: { x: number; z: number; scale: number; yaw: number; variant?: 'pine' | 'broadleaf' }[] = [];
+  const edgePines = isSoftwareGl ? 70 : 160;
+  for (let i = 0; i < edgePines; i++) {
+    const t = ((i + 0.17) / edgePines) % 1;
+    const pt = trackSpline.getPointAt(t);
+    const tan = trackSpline.getTangentAt(t).normalize();
+    const outNorm = getOutwardNormal(tan, signedArea);
+    const dist = trackWidth * 0.5 + 16 + (i % 6) * 13;
+    const safe = findSafeOuterPosition(pt, outNorm, splinePoints, dist, minClearance, 160);
+    if (safe) {
+      forestList.push({
+        x: safe.x,
+        z: safe.z,
+        scale: 0.85 + (i % 5) * 0.18,
+        yaw: i * 0.91,
+        variant: 'pine',
+      });
     }
   }
-  trunkInstanced.instanceMatrix.needsUpdate = true;
-  coneInstanced.instanceMatrix.needsUpdate = true;
-  trunkInstanced.computeBoundingSphere();
-  coneInstanced.computeBoundingSphere();
-  root.add(trunkInstanced);
-  root.add(coneInstanced);
+  const scatterCount = isSoftwareGl ? 40 : 110;
+  for (let i = 0; i < scatterCount * 2 && forestList.length < edgePines + scatterCount; i++) {
+    const ang = (i / (scatterCount * 2)) * Math.PI * 2 + (i % 7) * 0.19;
+    const rad = bounds.maxRadius + 30 + (i % 10) * 28;
+    const rx = bounds.cx + Math.cos(ang) * rad;
+    const rz = bounds.cz + Math.sin(ang) * rad;
+    if (isOutsideTrackSafe(rx, rz, splinePoints, minClearance + 12)) {
+      forestList.push({
+        x: rx,
+        z: rz,
+        scale: 1.0 + (i % 5) * 0.24,
+        yaw: i * 1.37,
+        variant: 'pine',
+      });
+    }
+  }
+  addRealisticForestBatch(root, forestList, 'alpine');
+  addHorizonMountainRing(root, bounds.cx, bounds.cz, bounds.maxRadius + 240, 'alpine');
 
   const checkSurface = (x: number, z: number) => {
     let minSqDist = Infinity;
@@ -780,28 +814,53 @@ export function generateCanyonDriftCircuit(isSoftwareGl: boolean = false): Built
   root.add(sand);
   addStreetLightsSpline(root, trackSpline, trackWidth, isSoftwareGl ? 18 : 36, 0xfdba74);
 
-  const rockCount = isSoftwareGl ? 24 : 48;
-  const rockGeo = new THREE.CylinderGeometry(28, 46, 56, 6);
-  const rockMat = new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.94 });
-  const rockInstanced = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+  const signedArea = computeLoopSignedArea(splinePoints);
+  const bounds = getLoopBounds(splinePoints);
+  const minClearance = trackWidth * 0.5 + curbWidth + 24;
 
-  const dummy = new THREE.Object3D();
+  const rockCount = isSoftwareGl ? 24 : 52;
+  const rockPlacements: { x: number; z: number; s: number; rot: number }[] = [];
   for (let i = 0; i < rockCount; i++) {
     const angle = (i / rockCount) * Math.PI * 2;
-    const rad = 360 + Math.random() * 140;
-    const rx = Math.cos(angle) * rad;
-    const rz = Math.sin(angle) * rad;
-    const s = 0.7 + Math.random() * 0.65;
-
-    dummy.position.set(rx, 24 * s, rz);
-    dummy.scale.set(s, s, s);
-    dummy.rotation.y = Math.random() * Math.PI;
-    dummy.updateMatrix();
-    rockInstanced.setMatrixAt(i, dummy.matrix);
+    const rad = bounds.maxRadius + 75 + (i % 5) * 32;
+    const rx = bounds.cx + Math.cos(angle) * rad;
+    const rz = bounds.cz + Math.sin(angle) * rad;
+    if (isOutsideTrackSafe(rx, rz, splinePoints, minClearance + 28)) {
+      rockPlacements.push({ x: rx, z: rz, s: 0.72 + (i % 5) * 0.16, rot: i * 0.87 });
+    }
   }
-  rockInstanced.instanceMatrix.needsUpdate = true;
-  rockInstanced.computeBoundingSphere();
-  root.add(rockInstanced);
+  if (rockPlacements.length > 0) {
+    const rockGeo = new THREE.CylinderGeometry(26, 46, 56, 6);
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.94 });
+    const rockInstanced = new THREE.InstancedMesh(rockGeo, rockMat, rockPlacements.length);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < rockPlacements.length; i++) {
+      const r = rockPlacements[i];
+      dummy.position.set(r.x, 24 * r.s, r.z);
+      dummy.scale.set(r.s, r.s, r.s);
+      dummy.rotation.y = r.rot;
+      dummy.updateMatrix();
+      rockInstanced.setMatrixAt(i, dummy.matrix);
+    }
+    rockInstanced.instanceMatrix.needsUpdate = true;
+    rockInstanced.computeBoundingSphere();
+    root.add(rockInstanced);
+  }
+
+  const desertTrees: { x: number; z: number; scale: number; yaw: number; variant?: 'pine' | 'broadleaf' }[] = [];
+  const scrubCount = isSoftwareGl ? 32 : 72;
+  for (let i = 0; i < scrubCount; i++) {
+    const t = ((i + 0.31) / scrubCount) % 1;
+    const pt = trackSpline.getPointAt(t);
+    const tan = trackSpline.getTangentAt(t).normalize();
+    const outNorm = getOutwardNormal(tan, signedArea);
+    const safe = findSafeOuterPosition(pt, outNorm, splinePoints, trackWidth * 0.5 + 22 + (i % 5) * 12, minClearance, 160);
+    if (safe) {
+      desertTrees.push({ x: safe.x, z: safe.z, scale: 0.72 + (i % 4) * 0.16, yaw: i * 1.4, variant: 'broadleaf' });
+    }
+  }
+  addRealisticForestBatch(root, desertTrees, 'canyon');
+  addHorizonMountainRing(root, bounds.cx, bounds.cz, bounds.maxRadius + 240, 'canyon');
 
   const checkSurface = (x: number, z: number) => {
     let minSqDist = Infinity;
@@ -848,34 +907,52 @@ function getRunwayTexture(): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#1f2937';
+  ctx.fillStyle = '#1b2432';
   ctx.fillRect(0, 0, 512, 512);
 
-  for (let i = 0; i < 10000; i++) {
+  for (let i = 0; i < 16000; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    const g = Math.floor(24 + Math.random() * 26);
-    ctx.fillStyle = `rgb(${g},${g + 2},${g + 6})`;
+    const g = Math.floor(20 + Math.random() * 34);
+    ctx.fillStyle = `rgb(${g},${g + 3},${g + 8})`;
     ctx.fillRect(x, y, 2, 2);
   }
 
-  ctx.fillStyle = 'rgba(10, 10, 12, 0.25)';
-  ctx.fillRect(216, 0, 18, 512);
-  ctx.fillRect(278, 0, 18, 512);
+  const groove = (cx: number, w: number) => {
+    const grad = ctx.createLinearGradient(cx - w, 0, cx + w, 0);
+    grad.addColorStop(0, 'rgba(6, 8, 12, 0)');
+    grad.addColorStop(0.5, 'rgba(6, 8, 12, 0.34)');
+    grad.addColorStop(1, 'rgba(6, 8, 12, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx - w, 0, w * 2, 512);
+  };
+  groove(176, 30);
+  groove(226, 22);
+  groove(286, 22);
+  groove(336, 30);
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+  for (let y = 0; y < 512; y += 64) {
+    ctx.fillRect(0, y, 512, 2);
+  }
 
   ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(14, 0, 12, 512);
-  ctx.fillRect(486, 0, 12, 512);
+  ctx.fillRect(10, 0, 12, 512);
+  ctx.fillRect(490, 0, 12, 512);
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
+  ctx.fillRect(28, 0, 4, 512);
+  ctx.fillRect(480, 0, 4, 512);
 
   ctx.fillStyle = '#fbbf24';
   for (let y = 0; y < 512; y += 128) {
-    ctx.fillRect(252, y, 8, 72);
+    ctx.fillRect(249, y, 5, 76);
+    ctx.fillRect(258, y, 5, 76);
   }
 
-  ctx.fillStyle = 'rgba(248, 250, 252, 0.65)';
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
   for (let y = 0; y < 512; y += 128) {
-    ctx.fillRect(136, y, 6, 56);
-    ctx.fillRect(370, y, 6, 56);
+    ctx.fillRect(132, y, 6, 60);
+    ctx.fillRect(374, y, 6, 60);
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -1147,22 +1224,40 @@ export function generateViceMetroFreeDrive(isSoftwareGl: boolean = false): Built
   medianStrip.position.set(0, 0.07, -500);
   root.add(medianStrip);
 
-  const skyPlacements: { x: number; z: number; w: number; h: number; d: number; yaw: number; colorHex?: number }[] = [];
+  const isRectClearOfViceRoads = (x: number, z: number, halfW: number, halfD: number): boolean => {
+    const pad = 6;
+    const x0 = x - halfW - pad;
+    const x1 = x + halfW + pad;
+    const z0 = z - halfD - pad;
+    const z1 = z + halfD + pad;
+    const overlaps = (ax0: number, ax1: number, az0: number, az1: number) =>
+      x0 < ax1 && x1 > ax0 && z0 < az1 && z1 > az0;
+    if (overlaps(-15, 15, -1240, 240)) return false;
+    if (overlaps(-146, -124, -1240, 240)) return false;
+    if (overlaps(68, 88, -1240, 240)) return false;
+    for (let i = 0; i < crossZList.length; i++) {
+      const cz = crossZList[i];
+      if (overlaps(-235, 115, cz - 11, cz + 11)) return false;
+    }
+    return true;
+  };
+
+  const rawSkyPlacements: { x: number; z: number; w: number; h: number; d: number; yaw: number; colorHex?: number }[] = [];
   const artDecoColors = [0xfda4af, 0x67e8f9, 0xfde047, 0xc4b5fd, 0x86efac];
 
   for (let z = 120; z >= -1120; z -= 68) {
-    skyPlacements.push({
-      x: 34 + ((Math.abs(z) / 68) % 2) * 5,
+    rawSkyPlacements.push({
+      x: 38 + ((Math.abs(z) / 68) % 2) * 3,
       z,
-      w: 22,
+      w: 20,
       h: 24 + ((Math.abs(z) * 3) % 28),
-      d: 34,
+      d: 32,
       yaw: 0,
       colorHex: artDecoColors[Math.abs(z / 68) % artDecoColors.length],
     });
 
-    skyPlacements.push({
-      x: -44 - ((Math.abs(z) / 68) % 3) * 10,
+    rawSkyPlacements.push({
+      x: -54 - ((Math.abs(z) / 68) % 3) * 12,
       z,
       w: 28,
       h: 62 + ((Math.abs(z) * 7) % 68),
@@ -1170,7 +1265,7 @@ export function generateViceMetroFreeDrive(isSoftwareGl: boolean = false): Built
       yaw: 0,
     });
 
-    skyPlacements.push({
+    rawSkyPlacements.push({
       x: -186 - ((Math.abs(z) / 68) % 2) * 12,
       z: z + 18,
       w: 32,
@@ -1179,13 +1274,21 @@ export function generateViceMetroFreeDrive(isSoftwareGl: boolean = false): Built
       yaw: 0,
     });
   }
+  const skyPlacements = rawSkyPlacements.filter((b) =>
+    isRectClearOfViceRoads(b.x, b.z, b.w * 1.12 * 0.5, b.d * 1.12 * 0.5)
+  );
   addCitySkylineBatch(root, isSoftwareGl ? skyPlacements.slice(0, 38) : skyPlacements, 'vice-sunset');
 
+  const isInCrossRoad = (z: number, pad = 16) => crossZList.some((cz) => Math.abs(z - cz) < pad);
   const palmSpots: { x: number; z: number; scale: number; yaw: number }[] = [];
   for (let z = 150; z >= -1120; z -= 26) {
-    palmSpots.push({ x: -17.5, z, scale: 1.05 + (Math.abs(z) % 3) * 0.12, yaw: z * 0.1 });
-    palmSpots.push({ x: 17.5, z: z - 8, scale: 1.05 + (Math.abs(z) % 4) * 0.1, yaw: z * 0.2 });
-    if (z % 52 === 0) {
+    if (!isInCrossRoad(z)) {
+      palmSpots.push({ x: -19.5, z, scale: 1.05 + (Math.abs(z) % 3) * 0.12, yaw: z * 0.1 });
+    }
+    if (!isInCrossRoad(z - 8)) {
+      palmSpots.push({ x: 19.5, z: z - 8, scale: 1.05 + (Math.abs(z) % 4) * 0.1, yaw: z * 0.2 });
+    }
+    if (z % 52 === 0 && !isInCrossRoad(z)) {
       palmSpots.push({ x: 93, z, scale: 1.25, yaw: z * 0.3 });
     }
   }

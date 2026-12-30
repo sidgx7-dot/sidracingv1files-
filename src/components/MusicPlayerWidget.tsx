@@ -338,7 +338,7 @@ export const MusicPlayerWidget: React.FC<MusicPlayerWidgetProps> = React.memo(({
                     <div className="min-w-0">
                       <div className="font-bold truncate leading-tight text-[11px]">{tr.title}</div>
                       <div className="text-[9px] text-zinc-400 truncate">
-                        {tr.artist || tr.vibe} · {tr.vibe}
+                        {tr.artist || tr.vibe} · {tr.isRemotePreview ? '30s Preview' : 'Full Track'}
                       </div>
                     </div>
                   </div>

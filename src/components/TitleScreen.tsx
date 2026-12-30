@@ -106,7 +106,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [leaderboardTab, setLeaderboardTab] = useState<'global' | 'local'>('global');
   const [cloudEntries, setCloudEntries] = useState<CloudLeaderboardEntry[]>([]);
   const [loadingCloudBoard, setLoadingCloudBoard] = useState(false);
-  const [previewStudioUrl, setPreviewStudioUrl] = useState<string | null>(null);
+  const [previewStudioUrl, setPreviewStudioUrl] = useState<string | null>(() =>
+    renderCarStudioPortrait(selectedCar, selectedColor)
+  );
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
 
   const t = getTranslations(settings.language);
@@ -254,7 +256,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 SID <span className="text-red-500">RACING</span>
               </h1>
               <span className="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded bg-red-950/90 border border-red-700/70 text-red-300">
-                {t.carsMapsBadge}
+                {CAR_ROSTER.length} {t.carsMapsBadge}
               </span>
               <span
                 className="hidden sm:inline-flex items-center gap-1 text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-emerald-950/90 border border-emerald-700/60 text-emerald-300"
@@ -503,7 +505,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               data-testid="browse-cars-btn"
             >
               <LayoutGrid className="w-3.5 h-3.5 text-red-400" />
-              {t.browseAllCars}
+              {t.browseAllCars} ({CAR_ROSTER.length})
             </button>
           </div>
         </div>
@@ -732,27 +734,191 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </select>
               </div>
 
-              <label className="flex items-center justify-between p-2 rounded-lg bg-zinc-900 border border-sky-700/60 cursor-pointer">
-                <div>
-                  <span className="font-semibold text-sky-300">{t.wasmPhysicsLabel}</span>
-                  <div className="text-[10px] text-zinc-400 font-mono">
-                    {kernelStatus.wasmActive
-                      ? `WASM ${kernelStatus.wasmBytes}B · ${kernelStatus.simdLanes}x Float64 SIMD`
-                      : 'SoA SIMD64 Active'}
+              <div className="p-2.5 rounded-xl bg-zinc-900 border border-sky-700/60 flex flex-col gap-2.5">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <div>
+                    <span className="font-semibold text-sky-300">{t.wasmPhysicsLabel}</span>
+                    <div className="text-[10px] text-zinc-400 font-mono">
+                      {kernelStatus.wasmActive
+                        ? `WASM ${kernelStatus.wasmBytes}B · ${kernelStatus.maxPages}p · ${kernelStatus.batchCapacity} cars · ${kernelStatus.maxMemoryMB} MB (${kernelStatus.hardwareTier.toUpperCase()})`
+                        : `SoA SIMD64 · ${kernelStatus.batchCapacity} cars (${kernelStatus.hardwareTier.toUpperCase()})`}
+                    </div>
                   </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.assists.useWasmSimd !== false}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        ...settings,
+                        assists: { ...settings.assists, useWasmSimd: e.target.checked },
+                      })
+                    }
+                    className="w-4 h-4 accent-sky-500"
+                  />
+                </label>
+
+                {settings.assists.useWasmSimd !== false && (() => {
+                  const cfg = settings.wasmConfig || wasmSimdKernel.getConfig();
+                  const updateWasm = (patch: Partial<typeof cfg>) => {
+                    const merged = { ...cfg, ...patch };
+                    wasmSimdKernel.reconfigure(merged);
+                    onUpdateSettings({ ...settings, wasmConfig: wasmSimdKernel.getConfig() });
+                  };
+                  return (
+                    <div className="flex flex-col gap-2 pt-2 border-t border-zinc-800 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-zinc-400">Tier Preset</span>
+                        <select
+                          data-testid="wasm-tier-select"
+                          value={cfg.tierOverride}
+                          onChange={(e) => {
+                            const tier = e.target.value as typeof cfg.tierOverride;
+                            const presetPages: Record<string, number> = { low: 8, balanced: 32, high: 96, ultra: 256 };
+                            const presetBatch: Record<string, number> = { low: 128, balanced: 512, high: 2048, ultra: 8192 };
+                            if (tier === 'auto') {
+                              wasmSimdKernel.resetToAuto();
+                              onUpdateSettings({ ...settings, wasmConfig: wasmSimdKernel.getConfig() });
+                            } else {
+                              updateWasm({
+                                tierOverride: tier,
+                                maxPages: presetPages[tier],
+                                batchCapacity: presetBatch[tier],
+                              });
+                            }
+                          }}
+                          className="bg-zinc-800 border border-zinc-700 text-white text-[11px] rounded px-2 py-0.5 font-semibold"
+                        >
+                          <option value="auto">Auto (Hardware)</option>
+                          <option value="low">Low (8p / 128)</option>
+                          <option value="balanced">Balanced (32p / 512)</option>
+                          <option value="high">High (96p / 2048)</option>
+                          <option value="ultra">Ultra (256p / 8192)</option>
+                        </select>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <div className="flex justify-between text-zinc-400">
+                          <span>Max WASM Memory</span>
+                          <span className="font-mono text-sky-300">
+                            {cfg.maxPages} pages ({((cfg.maxPages * 64) / 1024).toFixed(2)} MB)
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="wasm-pages-slider"
+                          min={2}
+                          max={256}
+                          step={2}
+                          value={cfg.maxPages}
+                          onChange={(e) => updateWasm({ maxPages: Number(e.target.value) })}
+                          className="w-full accent-sky-500 h-1.5"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-zinc-400">Batch Capacity</span>
+                        <select
+                          data-testid="wasm-batch-select"
+                          value={cfg.batchCapacity}
+                          onChange={(e) => updateWasm({ batchCapacity: Number(e.target.value) })}
+                          className="bg-zinc-800 border border-zinc-700 text-white text-[11px] rounded px-2 py-0.5 font-semibold"
+                        >
+                          <option value={128}>128 entities</option>
+                          <option value={512}>512 entities</option>
+                          <option value={2048}>2048 entities</option>
+                          <option value={4096}>4096 entities</option>
+                          <option value={8192}>8192 entities</option>
+                        </select>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <div className="flex justify-between text-zinc-400">
+                          <span>Aero Drag Scale</span>
+                          <span className="font-mono text-sky-300">{cfg.aeroDragScale.toFixed(2)}×</span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="wasm-aero-slider"
+                          min={0.5}
+                          max={1.5}
+                          step={0.05}
+                          value={cfg.aeroDragScale}
+                          onChange={(e) => updateWasm({ aeroDragScale: Number(e.target.value) })}
+                          className="w-full accent-sky-500 h-1.5"
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <div className="flex justify-between text-zinc-400">
+                          <span>Limiter Aggression</span>
+                          <span className="font-mono text-sky-300">{cfg.limiterAggression.toFixed(2)}×</span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="wasm-limiter-slider"
+                          min={0.5}
+                          max={2.0}
+                          step={0.05}
+                          value={cfg.limiterAggression}
+                          onChange={(e) => updateWasm({ limiterAggression: Number(e.target.value) })}
+                          className="w-full accent-sky-500 h-1.5"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-[10px] font-mono text-zinc-500">
+                          Last batch: {kernelStatus.lastBatchMicros.toFixed(1)} µs · {kernelStatus.detectedCores} cores
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="wasm-reset-btn"
+                          onClick={() => {
+                            wasmSimdKernel.resetToAuto();
+                            onUpdateSettings({ ...settings, wasmConfig: wasmSimdKernel.getConfig() });
+                          }}
+                          className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[10px] font-bold text-sky-300 cursor-pointer"
+                        >
+                          Reset Auto
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <label className="flex items-center justify-between p-2 rounded-lg bg-zinc-900 border border-emerald-700/50 cursor-pointer">
+                <div>
+                  <span className="font-semibold text-emerald-300">Zen Mode (Minimalist HUD)</span>
+                  <div className="text-[10px] text-zinc-400">Clean speed, gear & nitro bar only · Toggle [H]</div>
                 </div>
                 <input
                   type="checkbox"
-                  checked={settings.assists.useWasmSimd !== false}
+                  data-testid="settings-zen-toggle"
+                  checked={Boolean(settings.zenMode)}
+                  onChange={(e) => onUpdateSettings({ ...settings, zenMode: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-500"
+                />
+              </label>
+
+              <div className="flex items-center justify-between p-2 rounded-lg bg-zinc-900 border border-zinc-800">
+                <span>Camera View</span>
+                <select
+                  data-testid="settings-camera-select"
+                  value={settings.cameraView === 'orbital' ? 'chase' : settings.cameraView}
                   onChange={(e) =>
                     onUpdateSettings({
                       ...settings,
-                      assists: { ...settings.assists, useWasmSimd: e.target.checked },
+                      cameraView: e.target.value as GameSettings['cameraView'],
                     })
                   }
-                  className="w-4 h-4 accent-sky-500"
-                />
-              </label>
+                  className="bg-zinc-800 border border-zinc-700 text-white text-xs rounded px-2 py-1 font-semibold"
+                >
+                  <option value="chase">Chase</option>
+                  <option value="hood">Hood</option>
+                  <option value="cockpit">Cockpit</option>
+                  <option value="top-down">Top-Down</option>
+                </select>
+              </div>
 
               <label className="flex items-center justify-between p-2 rounded-lg bg-zinc-900 border border-zinc-800 cursor-pointer">
                 <span>{t.abs}</span>

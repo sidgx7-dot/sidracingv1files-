@@ -1,4 +1,4 @@
-import { build100000CarsRoster } from './carsCatalog100k';
+import { buildUniqueCarsRoster } from './carsCatalog100k';
 
 export interface CarColorPreset {
   name: string;
@@ -393,7 +393,7 @@ const HERO_CARS: CarSpec[] = [
   },
 ];
 
-export const CAR_ROSTER: CarSpec[] = build100000CarsRoster(HERO_CARS);
+export const CAR_ROSTER: CarSpec[] = buildUniqueCarsRoster(HERO_CARS);
 
 export const CAR_BY_ID: Record<string, CarSpec> = Object.fromEntries(CAR_ROSTER.map((c) => [c.id, c]));
 

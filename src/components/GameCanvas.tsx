@@ -1,6 +1,5 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CarSpec, CarColorPreset, getCarById } from '../game/physics/carSpecs';
 import {
   VehiclePhysicsState,
@@ -9,6 +8,7 @@ import {
   stepVehiclePhysics,
 } from '../game/physics/vehiclePhysics';
 import { generateCarModel, BuiltCarModel } from '../game/models/carGenerator';
+import { fetchCarPhotoBodyTexture } from '../game/models/carPhotoTexture';
 import { BuiltTrack, TrackSpec } from '../game/models/trackGenerator';
 import { soundEngine } from '../game/audio/soundEffects';
 import { GameSettings, LapRecord, loadBestLapFor } from '../game/state/gameStore';
@@ -136,7 +136,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     renderer.domElement.style.display = 'block';
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.24;
     renderer.shadowMap.enabled = false;
 
     container.appendChild(renderer.domElement);
@@ -152,8 +152,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       uSunColor: { value: new THREE.Color(selectedTrackRef.current.sunColor) },
       uSunDir: { value: new THREE.Vector3(...selectedTrackRef.current.sunPos).normalize() },
       uSunStrength: { value: 1.0 },
+      uTime: { value: 0.0 },
     };
-    const skyGeo = new THREE.SphereGeometry(900, 24, 16);
+    const skyGeo = new THREE.SphereGeometry(900, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
       uniforms: skyUniforms,
       vertexShader: `
@@ -170,14 +171,62 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         uniform vec3 uSunColor;
         uniform vec3 uSunDir;
         uniform float uSunStrength;
+        uniform float uTime;
         varying vec3 vWorldDir;
+        float hash2(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float noise2(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x),
+            mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.55;
+          v += a * noise2(p); p *= 2.07; a *= 0.5;
+          v += a * noise2(p + 3.1); p *= 2.03; a *= 0.5;
+          v += a * noise2(p + 7.4);
+          return v;
+        }
         void main() {
           vec3 dir = normalize(vWorldDir);
-          float h = clamp(dir.y * 1.45, 0.0, 1.0);
-          vec3 col = mix(uHorizonColor, uTopColor, pow(h, 0.62));
-          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          col += uSunColor * (pow(sunDot, 14.0) * 0.28 + pow(sunDot, 220.0) * 1.15) * uSunStrength;
-          gl_FragColor = vec4(col, 1.0);
+          vec3 sunDir = normalize(uSunDir);
+          float h = clamp(dir.y * 1.4, 0.0, 1.0);
+          vec3 col = mix(uHorizonColor, uTopColor, pow(h, 0.52));
+          float haze = exp(-max(dir.y, 0.0) * 8.2);
+          float sunAz = max(dot(normalize(vec3(dir.x, 0.0, dir.z) + vec3(0.0001)), normalize(vec3(sunDir.x, 0.0, sunDir.z) + vec3(0.0001))), 0.0);
+          vec3 warmGlow = mix(uHorizonColor, uSunColor, 0.35 + 0.35 * sunAz);
+          col = mix(col, warmGlow, haze * (0.38 + 0.24 * sunAz));
+          float sunDot = max(dot(dir, sunDir), 0.0);
+          float mieHalo = pow(sunDot, 10.0) * 0.36;
+          float corona = pow(sunDot, 80.0) * 0.55;
+          float sunDisk = smoothstep(0.9965, 0.9992, sunDot) * 2.2;
+          col += uSunColor * (mieHalo + corona + sunDisk) * uSunStrength;
+          if (dir.y > 0.03) {
+            vec2 uv = dir.xz / (dir.y + 0.22) * 1.65 + vec2(uTime * 0.012, uTime * 0.005);
+            float c = fbm(uv);
+            float cloudMask = smoothstep(0.52, 0.82, c) * smoothstep(0.03, 0.18, dir.y) * (1.0 - smoothstep(0.32, 0.96, dir.y));
+            float edgeLit = smoothstep(0.45, 0.72, c) * (0.35 + 0.65 * pow(sunDot, 3.0));
+            vec3 cloudShadow = mix(uHorizonColor * 0.78, uTopColor * 0.85, 0.35);
+            vec3 cloudBright = mix(vec3(1.0) * 0.96, uSunColor * 1.15, 0.38 * uSunStrength);
+            vec3 cloudCol = mix(cloudShadow, cloudBright, clamp(edgeLit + 0.35 * uSunStrength, 0.0, 1.0));
+            col = mix(col, cloudCol, cloudMask * (0.28 + 0.22 * uSunStrength));
+          }
+          if (uSunStrength < 0.72 && dir.y > 0.08) {
+            vec2 starUv = floor(dir.xz / (dir.y + 0.3) * 165.0);
+            float starSeed = hash2(starUv);
+            float starMask = smoothstep(0.994, 0.999, starSeed) * smoothstep(0.08, 0.38, dir.y);
+            float twinkle = 0.65 + 0.35 * sin(uTime * 2.5 + starSeed * 62.83);
+            col += vec3(0.85, 0.92, 1.0) * starMask * twinkle * (1.0 - uSunStrength);
+          }
+          float dither = (hash2(gl_FragCoord.xy) - 0.5) * (1.0 / 255.0);
+          gl_FragColor = vec4(max(col + dither, vec3(0.0)), 1.0);
         }
       `,
       side: THREE.BackSide,
@@ -188,9 +237,91 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     skyDome.frustumCulled = false;
     scene.add(skyDome);
 
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envMap = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmremGenerator.dispose();
+    const buildRacingEnvMap = () => {
+      const envScene = new THREE.Scene();
+      const domeGeo = new THREE.SphereGeometry(20, 16, 12);
+      const domeMat = new THREE.MeshBasicMaterial({ color: 0x3b5b8c, side: THREE.BackSide });
+      envScene.add(new THREE.Mesh(domeGeo, domeMat));
+
+      const groundGeo = new THREE.PlaneGeometry(40, 40);
+      groundGeo.rotateX(-Math.PI / 2);
+      const groundMat = new THREE.MeshBasicMaterial({ color: 0x161b26 });
+      const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+      groundMesh.position.y = -4;
+      envScene.add(groundMesh);
+
+      const horizonGeo = new THREE.CylinderGeometry(18, 18, 4.5, 24, 1, true);
+      const horizonMat = new THREE.MeshBasicMaterial({ color: 0xfde68a, side: THREE.BackSide });
+      const horizonRing = new THREE.Mesh(horizonGeo, horizonMat);
+      horizonRing.position.y = 0.5;
+      envScene.add(horizonRing);
+
+      const stripGeo = new THREE.PlaneGeometry(18, 1.6);
+      const stripMatTop = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+      const strip1 = new THREE.Mesh(stripGeo, stripMatTop);
+      strip1.position.set(-4.5, 8.5, 0);
+      strip1.rotation.set(Math.PI / 2, 0, Math.PI / 2);
+      envScene.add(strip1);
+
+      const strip2 = new THREE.Mesh(stripGeo, stripMatTop);
+      strip2.position.set(4.5, 8.5, 0);
+      strip2.rotation.set(Math.PI / 2, 0, Math.PI / 2);
+      envScene.add(strip2);
+
+      const sideCoolMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, side: THREE.DoubleSide });
+      const sideWarmMat = new THREE.MeshBasicMaterial({ color: 0xfdba74, side: THREE.DoubleSide });
+      const sideL = new THREE.Mesh(new THREE.PlaneGeometry(16, 2.2), sideCoolMat);
+      sideL.position.set(-10, 3.2, 0);
+      sideL.rotation.y = Math.PI / 2;
+      envScene.add(sideL);
+
+      const sideR = new THREE.Mesh(new THREE.PlaneGeometry(16, 2.2), sideWarmMat);
+      sideR.position.set(10, 3.2, 0);
+      sideR.rotation.y = -Math.PI / 2;
+      envScene.add(sideR);
+
+      const pmremGenerator = new THREE.PMREMGenerator(renderer);
+      const tex = pmremGenerator.fromScene(envScene, 0.025).texture;
+      pmremGenerator.dispose();
+      domeGeo.dispose();
+      domeMat.dispose();
+      groundGeo.dispose();
+      groundMat.dispose();
+      horizonGeo.dispose();
+      horizonMat.dispose();
+      stripGeo.dispose();
+      stripMatTop.dispose();
+      sideCoolMat.dispose();
+      sideWarmMat.dispose();
+      sideL.geometry.dispose();
+      sideR.geometry.dispose();
+      return tex;
+    };
+    const envMap = buildRacingEnvMap();
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    const getScaledAnisotropy = () =>
+      Math.max(1, Math.min(maxAniso, Math.round(maxAniso * Math.min(1, appliedPixelRatio))));
+    const applyObjectAnisotropy = (root: THREE.Object3D) => {
+      const targetAniso = getScaledAnisotropy();
+      root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mat = (obj as THREE.Mesh).material;
+          const mats = Array.isArray(mat) ? mat : [mat];
+          for (const m of mats) {
+            const sm = m as THREE.MeshStandardMaterial;
+            if (sm.map && sm.map.anisotropy !== targetAniso) {
+              sm.map.anisotropy = targetAniso;
+              sm.map.needsUpdate = true;
+            }
+            if (sm.roughnessMap && sm.roughnessMap.anisotropy !== targetAniso) {
+              sm.roughnessMap.anisotropy = targetAniso;
+              sm.roughnessMap.needsUpdate = true;
+            }
+          }
+        }
+      });
+    };
+    const applyTrackAnisotropy = (root: THREE.Group) => applyObjectAnisotropy(root);
 
     const getQualityConfig = (q: GameSettings['graphicsQuality']) => {
       if (q === 'chromebook-eco') {
@@ -224,6 +355,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     dirLight.castShadow = false;
     scene.add(dirLight);
 
+    const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.72);
+    rimLight.position.set(
+      -selectedTrackRef.current.sunPos[0] * 0.7,
+      Math.max(25, selectedTrackRef.current.sunPos[1] * 0.55),
+      -selectedTrackRef.current.sunPos[2] * 0.7
+    );
+    rimLight.castShadow = false;
+    scene.add(rimLight);
+
     const applyTrackAtmosphere = (spec: TrackSpec) => {
       (scene.background as THREE.Color).setHex(spec.skyColor);
       fog.color.setHex(spec.fogColor);
@@ -231,10 +371,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       hemiLight.color.setHex(spec.hemiSkyColor);
       hemiLight.groundColor.setHex(spec.hemiGroundColor);
       const isNightTrack = spec.skyColor < 0x101830 || spec.id.includes('night');
-      hemiLight.intensity = (isNightTrack ? 1.35 : 1.25) * (qCfg.useEnv ? 1.0 : 1.28);
+      hemiLight.intensity = (isNightTrack ? 1.4 : 1.28) * (qCfg.useEnv ? 1.0 : 1.28);
       dirLight.color.setHex(spec.sunColor);
-      dirLight.intensity = spec.sunIntensity * (qCfg.useEnv ? 1.0 : 1.15);
+      dirLight.intensity = spec.sunIntensity * (qCfg.useEnv ? 1.05 : 1.18);
       dirLight.position.set(...spec.sunPos);
+      rimLight.color.setHex(isNightTrack ? 0x38bdf8 : 0xbae6fd);
+      rimLight.intensity = isNightTrack ? 0.95 : 0.65;
+      rimLight.position.set(-spec.sunPos[0] * 0.7, Math.max(25, spec.sunPos[1] * 0.55), -spec.sunPos[2] * 0.7);
       skyUniforms.uTopColor.value.setHex(spec.skyColor);
       skyUniforms.uHorizonColor.value.setHex(spec.fogColor);
       skyUniforms.uSunColor.value.setHex(spec.sunColor);
@@ -250,42 +393,50 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     type TrackCullable = { obj: THREE.Object3D; ox: number; oy: number; oz: number; r: number };
     let trackCullables: TrackCullable[] = [];
-    const collectTrackCullables = (root: THREE.Group) => {
+    const collectTrackCullables = (root: THREE.Group, isInfinite: boolean) => {
       const list: TrackCullable[] = [];
       const tempBox = new THREE.Box3();
       const tempSphere = new THREE.Sphere();
       root.updateMatrixWorld(true);
-      for (const child of root.children) {
-        if ((child as THREE.Mesh).isMesh) {
-          const mesh = child as THREE.Mesh;
-          if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
-          const bs = mesh.geometry.boundingSphere;
-          if (bs && bs.radius > 4 && bs.radius < 240) {
-            list.push({ obj: mesh, ox: bs.center.x, oy: bs.center.y, oz: bs.center.z, r: bs.radius });
-          }
-        } else if (child.children.length > 0) {
-          tempBox.setFromObject(child);
-          if (!tempBox.isEmpty()) {
-            tempBox.getBoundingSphere(tempSphere);
-            if (tempSphere.radius > 6 && tempSphere.radius < 240) {
-              list.push({
-                obj: child,
-                ox: tempSphere.center.x - child.position.x,
-                oy: tempSphere.center.y - child.position.y,
-                oz: tempSphere.center.z - child.position.z,
-                r: tempSphere.radius,
-              });
+      const walk = (node: THREE.Object3D, depth: number) => {
+        for (const child of node.children) {
+          if ((child as THREE.Mesh).isMesh) {
+            const mesh = child as THREE.Mesh;
+            if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+            const bs = mesh.geometry.boundingSphere;
+            if (bs && bs.radius > 3.5 && bs.radius < 220) {
+              list.push({ obj: mesh, ox: bs.center.x, oy: bs.center.y, oz: bs.center.z, r: bs.radius });
+            }
+          } else if (child.children.length > 0) {
+            if (!isInfinite && depth < 2 && child.children.length >= 6 && child.position.x === 0 && child.position.z === 0) {
+              walk(child, depth + 1);
+              continue;
+            }
+            tempBox.setFromObject(child);
+            if (!tempBox.isEmpty()) {
+              tempBox.getBoundingSphere(tempSphere);
+              if (tempSphere.radius > 4.5 && tempSphere.radius < 220) {
+                list.push({
+                  obj: child,
+                  ox: tempSphere.center.x - child.position.x,
+                  oy: tempSphere.center.y - child.position.y,
+                  oz: tempSphere.center.z - child.position.z,
+                  r: tempSphere.radius,
+                });
+              }
             }
           }
         }
-      }
+      };
+      walk(root, 0);
       trackCullables = list;
     };
 
     let builtTrack: BuiltTrack = selectedTrackRef.current.builder(isSoftwareGl || appliedQuality === 'chromebook-eco');
+    applyTrackAnisotropy(builtTrack.root);
     applyTrackAtmosphere(selectedTrackRef.current);
     scene.add(builtTrack.root);
-    collectTrackCullables(builtTrack.root);
+    collectTrackCullables(builtTrack.root, Boolean(builtTrack.isInfinite));
     emitTrackPoints(builtTrack);
 
     const getHeadlightPoolTexture = (() => {
@@ -354,6 +505,18 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     };
 
     let currentCarSpec = selectedCarRef.current;
+    const applyPlayerPhotoTexture = (carModel: BuiltCarModel, spec: CarSpec) => {
+      if (qCfg.playerLowDetail) return;
+      const targetCarId = spec.id;
+      void fetchCarPhotoBodyTexture(spec.id, `${spec.brand} ${spec.name}`, spec.brand).then((res) => {
+        if (!res || builtCar !== carModel || currentCarSpec.id !== targetCarId) return;
+        const mat = carModel.bodyMesh.material as THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+        if (mat && mat.map !== res.map) {
+          mat.map = res.map;
+          mat.needsUpdate = true;
+        }
+      });
+    };
     let builtCar: BuiltCarModel = generateCarModel(
       currentCarSpec,
       selectedColorRef.current,
@@ -365,6 +528,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       carId: currentCarSpec.id,
       lowDetail: qCfg.playerLowDetail,
     };
+    applyPlayerPhotoTexture(builtCar, currentCarSpec);
     let carAttachments = createCarAttachments(builtCar, currentCarSpec);
     scene.add(builtCar.root);
 
@@ -404,15 +568,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     let smokeEmitAccum = 0;
     let hasActiveSmoke = false;
 
-    const STREAK_COUNT = 72;
+    const STREAK_COUNT = 144;
     const streakPositions = new Float32Array(STREAK_COUNT * 6);
     const streakSeedAngles = new Float32Array(STREAK_COUNT);
     const streakSeedRadii = new Float32Array(STREAK_COUNT);
     const streakZOffsets = new Float32Array(STREAK_COUNT);
     for (let i = 0; i < STREAK_COUNT; i++) {
       streakSeedAngles[i] = Math.random() * Math.PI * 2;
-      streakSeedRadii[i] = 3.6 + Math.random() * 6.5;
-      streakZOffsets[i] = -6 - Math.random() * 38;
+      streakSeedRadii[i] = 2.8 + Math.random() * 7.8;
+      streakZOffsets[i] = -4 - Math.random() * 44;
       streakPositions[i * 6 + 1] = -999;
       streakPositions[i * 6 + 4] = -999;
     }
@@ -703,6 +867,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const h = container?.clientHeight || window.innerHeight;
         renderer.setPixelRatio(appliedPixelRatio);
         renderer.setSize(w, h, false);
+        applyObjectAnisotropy(scene);
       }
 
       if (currentSettings.graphicsQuality !== appliedQuality) {
@@ -717,9 +882,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       if (selectedTrackRef.current.id !== builtTrack.id) {
         scene.remove(builtTrack.root);
         builtTrack = selectedTrackRef.current.builder(isSoftwareGl || appliedQuality === 'chromebook-eco');
+        applyTrackAnisotropy(builtTrack.root);
         applyTrackAtmosphere(selectedTrackRef.current);
         scene.add(builtTrack.root);
-        collectTrackCullables(builtTrack.root);
+        collectTrackCullables(builtTrack.root, Boolean(builtTrack.isInfinite));
         emitTrackPoints(builtTrack);
         resetVehicleAndLap();
       }
@@ -737,6 +903,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           carId: currentCarSpec.id,
           lowDetail: qCfg.playerLowDetail,
         };
+        applyPlayerPhotoTexture(builtCar, currentCarSpec);
+        applyObjectAnisotropy(builtCar.root);
         carAttachments = createCarAttachments(builtCar, currentCarSpec);
         scene.add(builtCar.root);
         resetVehicleAndLap();
@@ -764,6 +932,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         physicsState.speedTrueMs = physicsState.speedKmh / 3.6;
         physicsState.speedMph = physicsState.speedKmh * 0.621371;
         physicsState.nitroPercent = Math.max(0, Math.min(100, typeof snap.nitroPercent === 'number' ? snap.nitroPercent : 100));
+        physicsState.nitroDepleted = physicsState.nitroPercent <= 0;
         lapStartTime = Date.now() - Math.max(0, snap.lapTimeMs || 0);
         currentLapTimeMs = Math.max(0, snap.lapTimeMs || 0);
         runElapsedSimS = currentLapTimeMs / 1000;
@@ -836,6 +1005,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           shiftDown: isShiftDown,
         };
 
+        const prevGear = physicsState.currentGear;
         physicsState = stepVehiclePhysics(
           physicsState,
           inputs,
@@ -844,6 +1014,18 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           dt,
           (x, z) => builtTrack.checkSurface(x, z)
         );
+        if (physicsState.currentGear !== prevGear && prevGear > 0 && physicsState.currentGear > 0) {
+          const dir: -1 | 1 = physicsState.currentGear > prevGear ? 1 : -1;
+          soundEngine.playGearShift(dir);
+          if (dir > 0) {
+            collisionShake = Math.max(collisionShake, physicsState.isBoosting ? 0.065 : 0.032);
+          } else if (physicsState.speedKmh > 55) {
+            soundEngine.playExhaustBackfire();
+            if (builtCar.backfireFlameMesh) {
+              (builtCar.backfireFlameMesh.material as THREE.MeshBasicMaterial).opacity = 0.85;
+            }
+          }
+        }
 
         if (builtTrack.isFreeDrive && builtTrack.freeDriveBounds) {
           const b = builtTrack.freeDriveBounds;
@@ -932,12 +1114,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             _trafficBody.velX = -Math.sin(tc.headingRad) * tc.speedMs;
             _trafficBody.velZ = -Math.cos(tc.headingRad) * tc.speedMs;
             _trafficBody.headingRad = tc.headingRad;
-            const hit = resolveCarToCarCollision(_playerBody, _trafficBody, 0.36);
+            const hit = resolveCarToCarCollision(_playerBody, _trafficBody, 0.72);
             if (hit.collided) {
               physicsState.posX = _playerBody.posX;
               physicsState.posZ = _playerBody.posZ;
               physicsState.velX = _playerBody.velX;
               physicsState.velZ = _playerBody.velZ;
+              physicsState.yawRateRadS += (hit.normalX > 0 ? -1 : 1) * hit.intensity * 1.4;
               physicsState.speedTrueMs = Math.sqrt(_playerBody.velX * _playerBody.velX + _playerBody.velZ * _playerBody.velZ);
               physicsState.speedKmh = physicsState.speedTrueMs * 3.6;
               physicsState.speedMph = physicsState.speedTrueMs * 2.236936;
@@ -1180,12 +1363,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               _bodyB.mass = bot.car.mass;
               _bodyB.lengthM = bot.lengthM;
               _bodyB.widthM = bot.widthM;
-              const hit = resolveCarToCarCollision(_playerBody, _bodyB, 0.34);
+              const hit = resolveCarToCarCollision(_playerBody, _bodyB, 0.72);
               if (hit.collided) {
                 physicsState.posX = _playerBody.posX;
                 physicsState.posZ = _playerBody.posZ;
                 physicsState.velX = _playerBody.velX;
                 physicsState.velZ = _playerBody.velZ;
+                physicsState.yawRateRadS += (hit.normalX > 0 ? -1 : 1) * hit.intensity * 1.4;
                 physicsState.speedTrueMs = Math.sqrt(_playerBody.velX * _playerBody.velX + _playerBody.velZ * _playerBody.velZ);
                 physicsState.speedKmh = physicsState.speedTrueMs * 3.6;
                 physicsState.speedMph = physicsState.speedTrueMs * 2.236936;
@@ -1197,7 +1381,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 bot.bumpOffsetX += dBx * bRx + dBz * bRz;
                 bot.posX = _bodyB.posX;
                 bot.posZ = _bodyB.posZ;
-                bot.bumpVelX += ((_bodyB.velX - bVx0) * bRx + (_bodyB.velZ - bVz0) * bRz) * 1.15;
+                bot.bumpVelX += ((_bodyB.velX - bVx0) * bRx + (_bodyB.velZ - bVz0) * bRz) * 1.25;
                 bot.speedMs = Math.sqrt(_bodyB.velX * _bodyB.velX + _bodyB.velZ * _bodyB.velZ);
 
                 collisionShake = Math.min(0.45, Math.max(collisionShake, hit.intensity * 0.4));
@@ -1270,12 +1454,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               entry = { model, carId: rp.carId, bodyColor: rp.bodyColor };
               remoteMeshes.set(rid, entry);
             }
-            const lerpAmt = Math.min(1, dt * 14);
-            const rx = entry.model.root.position.x + (rp.posX - entry.model.root.position.x) * lerpAmt;
+            const remoteSpeedMs = rp.speedKmh / 3.6;
+            const rDirX = -Math.sin(rp.headingRad);
+            const rDirZ = -Math.cos(rp.headingRad);
+            const ageSec = rp.lastUpdateMs ? Math.min(0.2, Math.max(0, (now - rp.lastUpdateMs) * 0.001)) : 0;
+            const predX = rp.posX + rDirX * remoteSpeedMs * ageSec;
+            const predZ = rp.posZ + rDirZ * remoteSpeedMs * ageSec;
+            const lerpAmt = Math.min(1, dt * 16);
+            const rx = entry.model.root.position.x + (predX - entry.model.root.position.x) * lerpAmt;
             const ry = entry.model.root.position.y + (rp.posY - entry.model.root.position.y) * lerpAmt;
-            const rz = entry.model.root.position.z + (rp.posZ - entry.model.root.position.z) * lerpAmt;
+            const rz = entry.model.root.position.z + (predZ - entry.model.root.position.z) * lerpAmt;
+            let dh = rp.headingRad - entry.model.root.rotation.y;
+            while (dh > Math.PI) dh -= Math.PI * 2;
+            while (dh < -Math.PI) dh += Math.PI * 2;
             entry.model.root.position.set(rx, ry, rz);
-            entry.model.root.rotation.y = rp.headingRad;
+            entry.model.root.rotation.y += dh * lerpAmt;
 
             const dx = rx - physicsState.posX;
             const dz = rz - physicsState.posZ;
@@ -1283,21 +1476,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             entry.model.root.visible = dSq <= drawDistSq;
             if (dSq > 64) continue;
 
-            const remoteSpeedMs = rp.speedKmh / 3.6;
             _bodyB.posX = rx;
             _bodyB.posZ = rz;
-            _bodyB.velX = -Math.sin(rp.headingRad) * remoteSpeedMs;
-            _bodyB.velZ = -Math.cos(rp.headingRad) * remoteSpeedMs;
+            _bodyB.velX = rDirX * remoteSpeedMs;
+            _bodyB.velZ = rDirZ * remoteSpeedMs;
             _bodyB.headingRad = rp.headingRad;
             _bodyB.mass = rCar.mass;
             _bodyB.lengthM = rCar.wheelbaseM * 1.62;
             _bodyB.widthM = rCar.trackWidthM * 1.06;
-            const hit = resolveCarToCarCollision(_playerBody, _bodyB, 0.34);
+            const hit = resolveCarToCarCollision(_playerBody, _bodyB, 0.72);
             if (hit.collided) {
               physicsState.posX = _playerBody.posX;
               physicsState.posZ = _playerBody.posZ;
               physicsState.velX = _playerBody.velX;
               physicsState.velZ = _playerBody.velZ;
+              physicsState.yawRateRadS += (hit.normalX > 0 ? -1 : 1) * hit.intensity * 1.4;
               physicsState.speedTrueMs = Math.sqrt(_playerBody.velX * _playerBody.velX + _playerBody.velZ * _playerBody.velZ);
               physicsState.speedKmh = physicsState.speedTrueMs * 3.6;
               physicsState.speedMph = physicsState.speedTrueMs * 2.236936;
@@ -1333,13 +1526,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             Boolean(builtTrack.isInfinite),
             builtTrack.barrierHalfWidthM,
             builtTrack.splinePoints,
-            0.34
+            0.82
           );
           if (wallHit.collided) {
             physicsState.posX = barrierBody.posX;
             physicsState.posZ = barrierBody.posZ;
             physicsState.velX = barrierBody.velX;
             physicsState.velZ = barrierBody.velZ;
+            const fwdX = -Math.sin(physicsState.headingRad);
+            const fwdZ = -Math.cos(physicsState.headingRad);
+            const sideDot = wallHit.normalX * (-fwdZ) + wallHit.normalZ * fwdX;
+            physicsState.yawRateRadS += (sideDot >= 0 ? 1 : -1) * Math.min(2.2, wallHit.intensity * 1.9);
             physicsState.speedTrueMs = Math.hypot(barrierBody.velX, barrierBody.velZ);
             physicsState.speedKmh = physicsState.speedTrueMs * 3.6;
             physicsState.speedMph = physicsState.speedTrueMs * 2.236936;
@@ -1501,22 +1698,22 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       _fwd.set(-Math.sin(physicsState.headingRad), 0, -Math.cos(physicsState.headingRad));
       _rgt.set(Math.cos(physicsState.headingRad), 0, -Math.sin(physicsState.headingRad));
-      if (qCfg.useStreaks && currentGameState === 'playing' && physicsState.speedTrueMs > 18) {
-        const speedIntensity = Math.min(1, (physicsState.speedTrueMs - 18) / 65);
-        streakMat.opacity = speedIntensity * (physicsState.isBoosting ? 0.82 : 0.48);
-        streakMat.color.setHex(physicsState.isBoosting ? 0x38bdf8 : 0xf8fafc);
+      if (qCfg.useStreaks && currentGameState === 'playing' && physicsState.speedTrueMs > 12) {
+        const speedIntensity = Math.min(1, (physicsState.speedTrueMs - 12) / 54);
+        streakMat.opacity = speedIntensity * (physicsState.isBoosting ? 0.92 : 0.62);
+        streakMat.color.setHex(physicsState.isBoosting ? 0x67e8f9 : 0xf8fafc);
         streakLines.visible = true;
-        const streakLen = Math.min(14, 2.2 + physicsState.speedTrueMs * 0.085);
+        const streakLen = Math.min(22, 2.8 + physicsState.speedTrueMs * 0.14 + (physicsState.isBoosting ? 5.5 : 0));
         for (let i = 0; i < STREAK_COUNT; i++) {
-          streakZOffsets[i] += physicsState.speedTrueMs * dt * 1.15;
-          if (streakZOffsets[i] > 6) {
-            streakZOffsets[i] = -38 - Math.random() * 14;
+          streakZOffsets[i] += physicsState.speedTrueMs * dt * (physicsState.isBoosting ? 1.95 : 1.55);
+          if (streakZOffsets[i] > 8) {
+            streakZOffsets[i] = -42 - Math.random() * 18;
             streakSeedAngles[i] = Math.random() * Math.PI * 2;
           }
           const ang = streakSeedAngles[i];
           const r = streakSeedRadii[i];
           const sx = Math.cos(ang) * r;
-          const sy = Math.max(0.35, 1.4 + Math.sin(ang) * r * 0.45);
+          const sy = Math.max(0.3, 1.35 + Math.sin(ang) * r * 0.42);
           const sz = streakZOffsets[i];
           const wx = physicsState.posX + _rgt.x * sx + _fwd.x * (-sz);
           const wy = physicsState.posY + sy;
@@ -1549,56 +1746,104 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         camera.lookAt(_camTarget);
       } else {
         const viewMode = currentSettings.cameraView;
+        const speedFactor = Math.min(1.0, physicsState.speedKmh / 300);
 
         if (viewMode === 'hood') {
           _hoodPos.copy(_carPos).addScaledVector(_fwd, currentCarSpec.wheelbaseM * 0.5);
           _hoodPos.y += 0.25;
           camera.position.copy(_hoodPos);
-          _camTarget.copy(_hoodPos).addScaledVector(_fwd, 20);
+          const hoodShake = (physicsState.isBoosting ? 0.05 : physicsState.speedKmh > 210 ? 0.022 : 0) + collisionShake * 0.6;
+          if (hoodShake > 0.001) {
+            camera.position.x += (Math.random() - 0.5) * hoodShake;
+            camera.position.y += (Math.random() - 0.5) * hoodShake;
+          }
+          _camTarget.copy(_hoodPos).addScaledVector(_fwd, 22);
           camera.lookAt(_camTarget);
+          camera.rotateZ(-Math.max(-0.045, Math.min(0.045, physicsState.gForceLat * 0.015)));
+          const targetFov = Math.min(118, 68 + speedFactor * 28 + (physicsState.isBoosting ? 12 : 0));
+          if (Math.abs(targetFov - camera.fov) > 0.05) {
+            camera.fov += (targetFov - camera.fov) * Math.min(1.0, dt * 11);
+            camera.updateProjectionMatrix();
+          }
         } else if (viewMode === 'cockpit') {
           _cockpitPos.copy(_carPos).addScaledVector(_fwd, -0.1);
           _cockpitPos.y += 0.45;
           camera.position.copy(_cockpitPos);
+          const cabShake = (physicsState.isBoosting ? 0.04 : physicsState.speedKmh > 210 ? 0.018 : 0) + collisionShake * 0.5;
+          if (cabShake > 0.001) {
+            camera.position.x += (Math.random() - 0.5) * cabShake;
+            camera.position.y += (Math.random() - 0.5) * cabShake;
+          }
           _camTarget.copy(_cockpitPos).addScaledVector(_fwd, 25);
           camera.lookAt(_camTarget);
-        } else {
-          const zoom = Math.max(0.8, Math.min(2.6, cameraZoomFactorRef.current || 1.0));
-          const baseDistance = 6.4 * zoom;
-          const baseHeight = 2.15 * (1 + (zoom - 1) * 0.72);
-          const speedFactor = Math.min(1.0, physicsState.speedKmh / 320);
-          const nitroKick = physicsState.isBoosting ? 1.6 : 0.0;
-
+          camera.rotateZ(-Math.max(-0.038, Math.min(0.038, physicsState.gForceLat * 0.012)));
+          const targetFov = Math.min(112, 66 + speedFactor * 24 + (physicsState.isBoosting ? 10 : 0));
+          if (Math.abs(targetFov - camera.fov) > 0.05) {
+            camera.fov += (targetFov - camera.fov) * Math.min(1.0, dt * 10);
+            camera.updateProjectionMatrix();
+          }
+        } else if (viewMode === 'top-down') {
+          const zoom = Math.max(0.75, Math.min(2.4, cameraZoomFactorRef.current || 1.0));
+          const topHeight = (44 + speedFactor * 22 + (physicsState.isBoosting ? 6 : 0)) * zoom;
+          const backOffset = (12 + speedFactor * 6) * zoom;
           _desiredCamPos
             .copy(_carPos)
-            .addScaledVector(_fwd, -(baseDistance + speedFactor * 1.8 - nitroKick * 0.95));
-          _desiredCamPos.y += baseHeight + speedFactor * 0.18;
+            .addScaledVector(_fwd, -backOffset);
+          _desiredCamPos.y = physicsState.posY + topHeight;
 
           if (snapCameraNextFrame) {
             camera.position.copy(_desiredCamPos);
             snapCameraNextFrame = false;
           } else {
-            camera.position.lerp(_desiredCamPos, 1.0 - Math.exp(-16 * dt));
+            camera.position.lerp(_desiredCamPos, 1.0 - Math.exp(-12 * dt));
           }
-          const speedRumble = physicsState.isBoosting ? 0.095 : physicsState.speedKmh > 240 ? 0.045 : 0;
+          _camTarget.copy(_carPos).addScaledVector(_fwd, 9 + speedFactor * 14);
+          camera.lookAt(_camTarget);
+          const targetFov = Math.min(72, 52 + speedFactor * 10 + (physicsState.isBoosting ? 5 : 0));
+          if (Math.abs(targetFov - camera.fov) > 0.05) {
+            camera.fov += (targetFov - camera.fov) * Math.min(1.0, dt * 9);
+            camera.updateProjectionMatrix();
+          }
+        } else {
+          const zoom = Math.max(0.8, Math.min(2.6, cameraZoomFactorRef.current || 1.0));
+          const baseDistance = 5.9 * zoom;
+          const baseHeight = 1.92 * (1 + (zoom - 1) * 0.72);
+          const nitroKick = physicsState.isBoosting ? 1.95 : 0.0;
+          const driftLag = Math.max(-0.55, Math.min(0.55, physicsState.gForceLat * 0.12));
+
+          _desiredCamPos
+            .copy(_carPos)
+            .addScaledVector(_fwd, -(baseDistance + speedFactor * 2.1 - nitroKick * 1.15))
+            .addScaledVector(_rgt, driftLag);
+          _desiredCamPos.y += baseHeight + speedFactor * 0.14;
+
+          if (snapCameraNextFrame) {
+            camera.position.copy(_desiredCamPos);
+            snapCameraNextFrame = false;
+          } else {
+            camera.position.lerp(_desiredCamPos, 1.0 - Math.exp(-14.5 * dt));
+          }
+          const speedRumble = physicsState.isBoosting ? 0.12 : physicsState.speedKmh > 190 ? 0.055 * speedFactor : 0;
           const totalShake = speedRumble + collisionShake;
           if (totalShake > 0.001) {
             camera.position.x += (Math.random() - 0.5) * totalShake;
             camera.position.y += (Math.random() - 0.5) * totalShake;
           }
-          _camTarget.copy(_carPos).addScaledVector(_fwd, 24);
-          _camTarget.y += 0.55;
+          _camTarget.copy(_carPos).addScaledVector(_fwd, 26);
+          _camTarget.y += 0.48;
           camera.lookAt(_camTarget);
+          camera.rotateZ(-Math.max(-0.055, Math.min(0.055, physicsState.gForceLat * 0.019)));
 
           const zoomFovBonus = (zoom - 1) * 14;
-          const targetFov = Math.min(125, 66 + zoomFovBonus + speedFactor * 42 + (physicsState.isBoosting ? 18 : 0));
+          const targetFov = Math.min(128, 66 + zoomFovBonus + speedFactor * 48 + (physicsState.isBoosting ? 20 : 0));
           if (Math.abs(targetFov - camera.fov) > 0.05) {
-            camera.fov += (targetFov - camera.fov) * Math.min(1.0, dt * 10);
+            camera.fov += (targetFov - camera.fov) * Math.min(1.0, dt * 11);
             camera.updateProjectionMatrix();
           }
         }
       }
 
+      skyUniforms.uTime.value = now * 0.001;
       skyDome.position.copy(camera.position);
 
       camera.updateMatrixWorld();
@@ -1608,7 +1853,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       if (trackCullables.length > 0) {
         const camX = camera.position.x;
         const camZ = camera.position.z;
-        const maxObjDist = qCfg.far + 80;
+        const mEl = camera.matrixWorld.elements;
+        let cfx = -mEl[8];
+        let cfz = -mEl[10];
+        const cfLen = Math.hypot(cfx, cfz);
+        if (cfLen > 0.0001) {
+          cfx /= cfLen;
+          cfz /= cfLen;
+        }
+        const aheadDist = qCfg.drawDist;
+        const sideDist = qCfg.drawDist * 0.6;
+        const behindDist = 30;
         for (let i = 0; i < trackCullables.length; i++) {
           const c = trackCullables[i];
           const cx = c.obj.position.x + c.ox;
@@ -1616,26 +1871,57 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           const cz = c.obj.position.z + c.oz;
           const dx = cx - camX;
           const dz = cz - camZ;
-          const maxR = maxObjDist + c.r;
-          if (dx * dx + dz * dz > maxR * maxR) {
+          const dSq = dx * dx + dz * dz;
+          const rPad = c.r;
+          const maxAheadR = aheadDist + rPad;
+          if (dSq > maxAheadR * maxAheadR) {
             c.obj.visible = false;
             continue;
           }
+          const proj = dx * cfx + dz * cfz;
+          if (proj < -(behindDist + rPad)) {
+            c.obj.visible = false;
+            continue;
+          }
+          if (proj < 0.35 * Math.sqrt(dSq)) {
+            const maxSideR = sideDist + rPad;
+            if (dSq > maxSideR * maxSideR) {
+              c.obj.visible = false;
+              continue;
+            }
+          }
           _cullSphere.center.set(cx, cy, cz);
-          _cullSphere.radius = c.r;
+          _cullSphere.radius = rPad;
           c.obj.visible = _frustum.intersectsSphere(_cullSphere);
         }
       }
 
       if (rivalGroup.visible) {
+        const camX = camera.position.x;
+        const camZ = camera.position.z;
+        const mEl = camera.matrixWorld.elements;
+        const cfx = -mEl[8];
+        const cfz = -mEl[10];
         for (const bm of botMeshes.values()) {
           if (!bm.root.visible) continue;
+          const dx = bm.root.position.x - camX;
+          const dz = bm.root.position.z - camZ;
+          if (dx * cfx + dz * cfz < -26) {
+            bm.root.visible = false;
+            continue;
+          }
           _cullSphere.center.set(bm.root.position.x, bm.root.position.y + 0.9, bm.root.position.z);
           _cullSphere.radius = 3.5;
           bm.root.visible = _frustum.intersectsSphere(_cullSphere);
         }
         for (const entry of remoteMeshes.values()) {
           if (!entry.model.root.visible) continue;
+          const dx = entry.model.root.position.x - camX;
+          const dz = entry.model.root.position.z - camZ;
+          if (dx * cfx + dz * cfz < -26) {
+            entry.model.root.visible = false;
+            continue;
+          }
           _cullSphere.center.set(entry.model.root.position.x, entry.model.root.position.y + 0.9, entry.model.root.position.z);
           _cullSphere.radius = 3.5;
           entry.model.root.visible = _frustum.intersectsSphere(_cullSphere);
@@ -1666,6 +1952,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(appliedPixelRatio);
       renderer.setSize(w, h, false);
+      applyObjectAnisotropy(scene);
     };
 
     window.addEventListener('resize', handleResize);

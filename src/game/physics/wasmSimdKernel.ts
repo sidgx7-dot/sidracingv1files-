@@ -40,9 +40,122 @@ function encodeF64Const(val: number): number[] {
   return [0x44, ...Array.from(new Uint8Array(buf))];
 }
 
-export function buildPhysicsWasmBinary(): Uint8Array {
+export const WASM_PAGE_BYTES = 65536;
+const WASM_SPEC_MAX_PAGES = 65536;
+
+export type WasmHardwareTier = 'low' | 'balanced' | 'high' | 'ultra';
+
+export interface WasmHardwareProfile {
+  tier: WasmHardwareTier;
+  initialPages: number;
+  maxPages: number;
+  batchCapacity: number;
+  detectedCores: number;
+  detectedMemoryGB: number | null;
+  jsHeapLimitMB: number | null;
+}
+
+export interface WasmHardwareHints {
+  cores?: number;
+  deviceMemoryGB?: number | null;
+  jsHeapLimitBytes?: number | null;
+}
+
+export function detectWasmHardwareProfile(hints?: WasmHardwareHints): WasmHardwareProfile {
+  const nav =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { deviceMemory?: number })
+      : null;
+  const perf =
+    typeof performance !== 'undefined'
+      ? (performance as Performance & { memory?: { jsHeapSizeLimit?: number } })
+      : null;
+
+  const rawCores = hints?.cores ?? nav?.hardwareConcurrency ?? 4;
+  const detectedCores = Math.max(1, Math.min(256, Math.floor(Number.isFinite(rawCores) ? rawCores : 4)));
+
+  const rawMem =
+    hints?.deviceMemoryGB !== undefined
+      ? hints.deviceMemoryGB
+      : typeof nav?.deviceMemory === 'number' && Number.isFinite(nav.deviceMemory)
+        ? nav.deviceMemory
+        : null;
+  const detectedMemoryGB = rawMem !== null && rawMem > 0 ? rawMem : null;
+
+  const rawHeap =
+    hints?.jsHeapLimitBytes !== undefined
+      ? hints.jsHeapLimitBytes
+      : typeof perf?.memory?.jsHeapSizeLimit === 'number' && Number.isFinite(perf.memory.jsHeapSizeLimit)
+        ? perf.memory.jsHeapSizeLimit
+        : null;
+  const jsHeapLimitMB = rawHeap !== null && rawHeap > 0 ? Math.round(rawHeap / (1024 * 1024)) : null;
+
+  let tier: WasmHardwareTier;
+  let initialPages: number;
+  let maxPages: number;
+  let batchCapacity: number;
+
+  const lowMem = detectedMemoryGB !== null && detectedMemoryGB <= 2;
+  const midMem = detectedMemoryGB !== null && detectedMemoryGB <= 4;
+  const highMem = detectedMemoryGB !== null && detectedMemoryGB >= 8;
+  const bigHeap = jsHeapLimitMB !== null && jsHeapLimitMB >= 3500;
+  const tightHeap = jsHeapLimitMB !== null && jsHeapLimitMB < 1024;
+
+  if (lowMem || tightHeap || detectedCores <= 2) {
+    tier = 'low';
+    initialPages = 2;
+    maxPages = 8;
+    batchCapacity = 128;
+  } else if (midMem || detectedCores <= 4) {
+    tier = 'balanced';
+    initialPages = 4;
+    maxPages = 32;
+    batchCapacity = 512;
+  } else if (detectedCores >= 12 && (highMem || bigHeap || detectedMemoryGB === null)) {
+    tier = 'ultra';
+    initialPages = 16;
+    maxPages = 256;
+    batchCapacity = 8192;
+  } else {
+    tier = 'high';
+    initialPages = 8;
+    maxPages = 96;
+    batchCapacity = 2048;
+  }
+
+  if (jsHeapLimitMB !== null) {
+    const heapBudgetPages = Math.max(4, Math.floor((jsHeapLimitMB * 1024 * 1024) / 16 / WASM_PAGE_BYTES));
+    maxPages = Math.min(maxPages, heapBudgetPages);
+  }
+
+  if (detectedMemoryGB !== null) {
+    const ramBudgetPages = Math.max(4, Math.floor((detectedMemoryGB * 1024 * 1024 * 1024) / 64 / WASM_PAGE_BYTES));
+    maxPages = Math.min(maxPages, ramBudgetPages);
+  }
+
+  maxPages = Math.max(2, Math.min(WASM_SPEC_MAX_PAGES, maxPages));
+  initialPages = Math.max(1, Math.min(maxPages, initialPages));
+
+  const maxCarsFromPages = Math.max(32, Math.floor((maxPages * WASM_PAGE_BYTES) / 24));
+  batchCapacity = Math.min(batchCapacity, maxCarsFromPages);
+
+  return {
+    tier,
+    initialPages,
+    maxPages,
+    batchCapacity,
+    detectedCores,
+    detectedMemoryGB,
+    jsHeapLimitMB,
+  };
+}
+
+export function buildPhysicsWasmBinary(initialPages = 4, maxPages = 32): Uint8Array {
   const F64 = 0x7c;
   const I32 = 0x7f;
+
+  const safeInitial = Math.max(1, Math.min(WASM_SPEC_MAX_PAGES, Math.floor(initialPages)));
+  const safeMax = Math.max(safeInitial, Math.min(WASM_SPEC_MAX_PAGES, Math.floor(maxPages)));
 
   const typeSection = encodeSection(1, [
     3,
@@ -60,8 +173,9 @@ export function buildPhysicsWasmBinary(): Uint8Array {
 
   const memSection = encodeSection(5, [
     1,
-    0x00,
-    4,
+    0x01,
+    ...encodeUleb128(safeInitial),
+    ...encodeUleb128(safeMax),
   ]);
 
   const exportSection = encodeSection(7, [
@@ -189,43 +303,90 @@ interface WasmPhysicsExports {
   stepDragSoABatch: (basePtr: number, dt: number, damping: number, count: number) => void;
 }
 
+export interface WasmUserConfig {
+  tierOverride: 'auto' | WasmHardwareTier;
+  maxPages: number;
+  batchCapacity: number;
+  aeroDragScale: number;
+  limiterAggression: number;
+}
+
 export interface WasmSimdKernelStatus {
   wasmActive: boolean;
   wasmBytes: number;
   simdLanes: number;
   batchCapacity: number;
+  initialPages: number;
+  maxPages: number;
+  allocatedPages: number;
+  maxMemoryKB: number;
+  maxMemoryMB: number;
+  hardwareTier: WasmHardwareTier;
+  tierOverride: 'auto' | WasmHardwareTier;
+  aeroDragScale: number;
+  limiterAggression: number;
+  detectedCores: number;
+  detectedMemoryGB: number | null;
   lastBatchMicros: number;
   engineLabel: string;
 }
 
-const MAX_SOA_CARS = 256;
+const TIER_PRESETS: Record<WasmHardwareTier, { initialPages: number; maxPages: number; batchCapacity: number }> = {
+  low: { initialPages: 2, maxPages: 8, batchCapacity: 128 },
+  balanced: { initialPages: 4, maxPages: 32, batchCapacity: 512 },
+  high: { initialPages: 8, maxPages: 96, batchCapacity: 2048 },
+  ultra: { initialPages: 16, maxPages: 256, batchCapacity: 8192 },
+};
 
 class WasmSimdPhysicsKernel {
   private exports: WasmPhysicsExports | null = null;
   private wasmBytesLen = 0;
   private wasmValidated = false;
   private lastBatchMicros = 0;
+  private profile: WasmHardwareProfile;
+  private activeInitialPages: number;
+  private activeMaxPages: number;
+  private batchCapacity: number;
+  private tierOverride: 'auto' | WasmHardwareTier = 'auto';
+  private aeroDragScale = 1.0;
+  private limiterAggression = 1.0;
 
-  public readonly posX = new Float64Array(MAX_SOA_CARS);
-  public readonly posZ = new Float64Array(MAX_SOA_CARS);
-  public readonly velX = new Float64Array(MAX_SOA_CARS);
-  public readonly velZ = new Float64Array(MAX_SOA_CARS);
-  public readonly mass = new Float64Array(MAX_SOA_CARS);
-  public readonly dragArea = new Float64Array(MAX_SOA_CARS);
-  public readonly downforceArea = new Float64Array(MAX_SOA_CARS);
-  public readonly topSpeedMs = new Float64Array(MAX_SOA_CARS);
-  public readonly aeroDragOut = new Float64Array(MAX_SOA_CARS);
-  public readonly downforceOut = new Float64Array(MAX_SOA_CARS);
+  public posX: Float64Array;
+  public posZ: Float64Array;
+  public velX: Float64Array;
+  public velZ: Float64Array;
+  public mass: Float64Array;
+  public dragArea: Float64Array;
+  public downforceArea: Float64Array;
+  public topSpeedMs: Float64Array;
+  public aeroDragOut: Float64Array;
+  public downforceOut: Float64Array;
 
   private wasmF64View: Float64Array | null = null;
 
   constructor() {
-    this.initWasm();
+    this.profile = detectWasmHardwareProfile();
+    this.activeInitialPages = this.profile.initialPages;
+    this.activeMaxPages = this.profile.maxPages;
+    this.batchCapacity = this.profile.batchCapacity;
+
+    this.posX = new Float64Array(this.batchCapacity);
+    this.posZ = new Float64Array(this.batchCapacity);
+    this.velX = new Float64Array(this.batchCapacity);
+    this.velZ = new Float64Array(this.batchCapacity);
+    this.mass = new Float64Array(this.batchCapacity);
+    this.dragArea = new Float64Array(this.batchCapacity);
+    this.downforceArea = new Float64Array(this.batchCapacity);
+    this.topSpeedMs = new Float64Array(this.batchCapacity);
+    this.aeroDragOut = new Float64Array(this.batchCapacity);
+    this.downforceOut = new Float64Array(this.batchCapacity);
+
+    this.initWasm(this.activeInitialPages, this.activeMaxPages);
   }
 
-  private initWasm() {
+  private initWasm(initialPages: number, maxPages: number) {
     try {
-      const bytes = buildPhysicsWasmBinary();
+      const bytes = buildPhysicsWasmBinary(initialPages, maxPages);
       this.wasmBytesLen = bytes.byteLength;
       this.wasmValidated = WebAssembly.validate(bytes as BufferSource);
       if (!this.wasmValidated) return;
@@ -233,42 +394,158 @@ class WasmSimdPhysicsKernel {
       const inst = new WebAssembly.Instance(mod);
       this.exports = inst.exports as unknown as WasmPhysicsExports;
       this.wasmF64View = new Float64Array(this.exports.memory.buffer);
+      this.activeInitialPages = initialPages;
+      this.activeMaxPages = maxPages;
     } catch {
+      if (initialPages > 1 || maxPages > 4) {
+        try {
+          const fallbackBytes = buildPhysicsWasmBinary(1, 4);
+          this.wasmBytesLen = fallbackBytes.byteLength;
+          this.wasmValidated = WebAssembly.validate(fallbackBytes as BufferSource);
+          if (!this.wasmValidated) return;
+          const mod = new WebAssembly.Module(fallbackBytes as BufferSource);
+          const inst = new WebAssembly.Instance(mod);
+          this.exports = inst.exports as unknown as WasmPhysicsExports;
+          this.wasmF64View = new Float64Array(this.exports.memory.buffer);
+          this.activeInitialPages = 1;
+          this.activeMaxPages = 4;
+          return;
+        } catch {
+          this.exports = null;
+          this.wasmValidated = false;
+          return;
+        }
+      }
       this.exports = null;
       this.wasmValidated = false;
     }
   }
 
-  public computeAeroDrag(speedMs: number, dragCoeff: number, frontalAreaM2: number): number {
-    if (this.exports) {
-      return this.exports.computeAeroForce(speedMs, dragCoeff, frontalAreaM2);
+  private ensureWasmCapacity(count: number): boolean {
+    if (!this.exports) return false;
+    const requiredBytes = count * 3 * 8;
+    const currentBytes = this.exports.memory.buffer.byteLength;
+    if (requiredBytes <= currentBytes) {
+      if (!this.wasmF64View || this.wasmF64View.byteLength === 0) {
+        this.wasmF64View = new Float64Array(this.exports.memory.buffer);
+      }
+      return true;
     }
-    return 0.6125 * dragCoeff * frontalAreaM2 * speedMs * speedMs;
+    const currentPages = Math.floor(currentBytes / WASM_PAGE_BYTES);
+    const neededPages = Math.ceil((requiredBytes - currentBytes) / WASM_PAGE_BYTES);
+    if (currentPages + neededPages > this.activeMaxPages) return false;
+    try {
+      this.exports.memory.grow(neededPages);
+      this.wasmF64View = new Float64Array(this.exports.memory.buffer);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public getConfig(): WasmUserConfig {
+    return {
+      tierOverride: this.tierOverride,
+      maxPages: this.activeMaxPages,
+      batchCapacity: this.batchCapacity,
+      aeroDragScale: this.aeroDragScale,
+      limiterAggression: this.limiterAggression,
+    };
+  }
+
+  public reconfigure(config: Partial<WasmUserConfig>): WasmSimdKernelStatus {
+    const nextTier = config.tierOverride ?? this.tierOverride;
+    this.tierOverride = nextTier;
+    const basePreset = nextTier === 'auto' ? this.profile : TIER_PRESETS[nextTier];
+
+    const rawMaxPages =
+      typeof config.maxPages === 'number' && Number.isFinite(config.maxPages)
+        ? Math.floor(config.maxPages)
+        : basePreset.maxPages;
+    const safeMaxPages = Math.max(2, Math.min(512, rawMaxPages));
+    const safeInitialPages = Math.max(1, Math.min(safeMaxPages, basePreset.initialPages));
+
+    const rawBatch =
+      typeof config.batchCapacity === 'number' && Number.isFinite(config.batchCapacity)
+        ? Math.floor(config.batchCapacity)
+        : basePreset.batchCapacity;
+    const maxCarsFromPages = Math.max(32, Math.floor((safeMaxPages * WASM_PAGE_BYTES) / 24));
+    const safeBatch = Math.max(32, Math.min(16384, Math.min(rawBatch, maxCarsFromPages)));
+
+    if (typeof config.aeroDragScale === 'number' && Number.isFinite(config.aeroDragScale)) {
+      this.aeroDragScale = Math.max(0.5, Math.min(1.5, config.aeroDragScale));
+    }
+    if (typeof config.limiterAggression === 'number' && Number.isFinite(config.limiterAggression)) {
+      this.limiterAggression = Math.max(0.5, Math.min(2.0, config.limiterAggression));
+    }
+
+    if (safeBatch !== this.batchCapacity) {
+      this.batchCapacity = safeBatch;
+      this.posX = new Float64Array(safeBatch);
+      this.posZ = new Float64Array(safeBatch);
+      this.velX = new Float64Array(safeBatch);
+      this.velZ = new Float64Array(safeBatch);
+      this.mass = new Float64Array(safeBatch);
+      this.dragArea = new Float64Array(safeBatch);
+      this.downforceArea = new Float64Array(safeBatch);
+      this.topSpeedMs = new Float64Array(safeBatch);
+      this.aeroDragOut = new Float64Array(safeBatch);
+      this.downforceOut = new Float64Array(safeBatch);
+    }
+
+    if (safeInitialPages !== this.activeInitialPages || safeMaxPages !== this.activeMaxPages || !this.exports) {
+      this.initWasm(safeInitialPages, safeMaxPages);
+    }
+
+    return this.getStatus();
+  }
+
+  public resetToAuto(): WasmSimdKernelStatus {
+    this.profile = detectWasmHardwareProfile();
+    this.tierOverride = 'auto';
+    this.aeroDragScale = 1.0;
+    this.limiterAggression = 1.0;
+    return this.reconfigure({
+      tierOverride: 'auto',
+      maxPages: this.profile.maxPages,
+      batchCapacity: this.profile.batchCapacity,
+      aeroDragScale: 1.0,
+      limiterAggression: 1.0,
+    });
+  }
+
+  public computeAeroDrag(speedMs: number, dragCoeff: number, frontalAreaM2: number): number {
+    const scaledCd = dragCoeff * this.aeroDragScale;
+    if (this.exports) {
+      return this.exports.computeAeroForce(speedMs, scaledCd, frontalAreaM2);
+    }
+    return 0.6125 * scaledCd * frontalAreaM2 * speedMs * speedMs;
   }
 
   public computeDownforce(speedMs: number, downforceCoeff: number, frontalAreaM2: number): number {
+    const scaledDf = downforceCoeff * (0.7 + this.aeroDragScale * 0.3);
     if (this.exports) {
-      return this.exports.computeAeroForce(speedMs, downforceCoeff, frontalAreaM2);
+      return this.exports.computeAeroForce(speedMs, scaledDf, frontalAreaM2);
     }
-    return 0.6125 * downforceCoeff * frontalAreaM2 * speedMs * speedMs;
+    return 0.6125 * scaledDf * frontalAreaM2 * speedMs * speedMs;
   }
 
   public computeLimiterBleed(massKg: number, speedMs: number, topSpeedMs: number, nitroActive: boolean): number {
     if (this.exports) {
-      return this.exports.computeLimiterBleed(massKg, speedMs, topSpeedMs, nitroActive ? 1 : 0);
+      return this.exports.computeLimiterBleed(massKg, speedMs, topSpeedMs, nitroActive ? 1 : 0) * this.limiterAggression;
     }
     if (nitroActive || speedMs <= topSpeedMs + 0.05) return 0;
     const excessMs = speedMs - topSpeedMs;
-    return -massKg * Math.min(20, 3.2 + excessMs * 0.55);
+    return -massKg * Math.min(20, 3.2 + excessMs * 0.55) * this.limiterAggression;
   }
 
   public stepSoAAeroAndSpeedBatch(count: number, dt: number, damping = 0.998): void {
-    const n = Math.max(0, Math.min(MAX_SOA_CARS, count));
+    const n = Math.max(0, Math.min(this.batchCapacity, count));
     if (n === 0) return;
 
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
 
-    if (this.exports && this.wasmF64View && n <= 256) {
+    if (this.exports && this.ensureWasmCapacity(n) && this.wasmF64View) {
       const f64 = this.wasmF64View;
       const offsetSpeed = 0;
       const offsetCda = n;
@@ -333,16 +610,32 @@ class WasmSimdPhysicsKernel {
   }
 
   public getWasmUpdatedSpeed(index: number): number {
-    if (!this.wasmF64View || index < 0 || index >= MAX_SOA_CARS) return 0;
+    if (!this.wasmF64View || index < 0 || index >= this.batchCapacity) return 0;
     return this.wasmF64View[index];
   }
 
   public getStatus(): WasmSimdKernelStatus {
+    const allocatedPages = this.exports
+      ? Math.floor(this.exports.memory.buffer.byteLength / WASM_PAGE_BYTES)
+      : 0;
+    const maxMemoryKB = Math.round((this.activeMaxPages * WASM_PAGE_BYTES) / 1024);
+    const maxMemoryMB = Number((maxMemoryKB / 1024).toFixed(2));
     return {
       wasmActive: Boolean(this.exports && this.wasmValidated),
       wasmBytes: this.wasmBytesLen,
       simdLanes: 4,
-      batchCapacity: MAX_SOA_CARS,
+      batchCapacity: this.batchCapacity,
+      initialPages: this.activeInitialPages,
+      maxPages: this.activeMaxPages,
+      allocatedPages,
+      maxMemoryKB,
+      maxMemoryMB,
+      hardwareTier: this.tierOverride === 'auto' ? this.profile.tier : this.tierOverride,
+      tierOverride: this.tierOverride,
+      aeroDragScale: this.aeroDragScale,
+      limiterAggression: this.limiterAggression,
+      detectedCores: this.profile.detectedCores,
+      detectedMemoryGB: this.profile.detectedMemoryGB,
       lastBatchMicros: this.lastBatchMicros,
       engineLabel: this.exports ? 'Rust/WASM + SoA SIMD64' : 'SoA SIMD64 Fallback',
     };

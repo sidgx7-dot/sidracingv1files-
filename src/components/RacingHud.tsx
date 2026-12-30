@@ -18,6 +18,7 @@ import {
   Gamepad2,
   CloudCheck,
   Smartphone,
+  EyeOff,
 } from 'lucide-react';
 import { soundEngine } from '../game/audio/soundEffects';
 
@@ -41,6 +42,7 @@ interface RacingHudProps {
   onCycleCamera: () => void;
   onToggleMute: () => void;
   onToggleHeadlights: () => void;
+  onToggleZenMode?: () => void;
   onToggleTouchControls?: () => void;
   onTouchInput?: (
     type: 'steer' | 'throttle' | 'brake' | 'handbrake' | 'nitro' | 'shiftUp' | 'shiftDown',
@@ -57,7 +59,7 @@ interface RacingHudProps {
 const MINIMAP_SIZE = 104;
 const MINIMAP_PAD = 10;
 
-export const RacingHud: React.FC<RacingHudProps> = ({
+const RacingHudInner: React.FC<RacingHudProps> = ({
   car,
   track,
   trackPoints,
@@ -72,6 +74,7 @@ export const RacingHud: React.FC<RacingHudProps> = ({
   onCycleCamera,
   onToggleMute,
   onToggleHeadlights,
+  onToggleZenMode,
   onToggleTouchControls,
   onTouchInput,
   cameraZoomFactor = 1.0,
@@ -364,11 +367,22 @@ export const RacingHud: React.FC<RacingHudProps> = ({
       const nitroPct = Math.max(0, Math.min(100, Math.round(state.nitroPercent)));
       if (nitroFillRef.current) {
         nitroFillRef.current.style.width = `${nitroPct}%`;
-        nitroFillRef.current.style.backgroundColor = state.isBoosting ? '#38bdf8' : '#0284c7';
-        nitroFillRef.current.style.boxShadow = state.isBoosting ? '0 0 12px #38bdf8' : 'none';
+        if (state.nitroDepleted) {
+          nitroFillRef.current.style.backgroundColor = '#f59e0b';
+          nitroFillRef.current.style.boxShadow = '0 0 8px rgba(245, 158, 11, 0.5)';
+        } else {
+          nitroFillRef.current.style.backgroundColor = state.isBoosting ? '#38bdf8' : '#0284c7';
+          nitroFillRef.current.style.boxShadow = state.isBoosting ? '0 0 12px #38bdf8' : 'none';
+        }
       }
       if (nitroPctRef.current) {
-        nitroPctRef.current.innerText = state.isBoosting ? `BOOST ${nitroPct}%` : `${nitroPct}%`;
+        if (state.nitroDepleted) {
+          nitroPctRef.current.innerText = `RECHARGE ${nitroPct}%`;
+          nitroPctRef.current.style.color = '#fbbf24';
+        } else {
+          nitroPctRef.current.innerText = state.isBoosting ? `BOOST ${nitroPct}%` : `${nitroPct}%`;
+          nitroPctRef.current.style.color = '#7dd3fc';
+        }
       }
 
       if (gBallRef.current) {
@@ -486,14 +500,89 @@ export const RacingHud: React.FC<RacingHudProps> = ({
     };
   }, [car, settings, minimapData]);
 
+  const cameraLabel =
+    settings.cameraView === 'top-down'
+      ? 'TOP'
+      : settings.cameraView === 'cockpit'
+      ? 'CAB'
+      : settings.cameraView === 'hood'
+      ? 'HOOD'
+      : 'CHASE';
+
+  if (settings.zenMode) {
+    return (
+      <div className="fixed inset-0 pointer-events-none select-none z-10 flex flex-col justify-between p-4 text-white font-sans overflow-hidden touch-none">
+        <div
+          ref={nitroVignetteRef}
+          className="fixed inset-0 pointer-events-none transition-opacity duration-100 hud-speed-glow"
+          style={{ opacity: 0 }}
+        />
+
+        <div className="flex items-start justify-end gap-2 relative z-30">
+          {onToggleZenMode && (
+            <button
+              onClick={onToggleZenMode}
+              data-testid="exit-zen-btn"
+              className="pointer-events-auto px-2.5 py-1.5 rounded-lg bg-zinc-950/60 hover:bg-zinc-900/90 border border-white/15 text-white/75 hover:text-white text-[10px] font-bold uppercase tracking-widest flex items-center gap-1.5 transition cursor-pointer"
+              title="Exit Zen Mode [H]"
+              aria-label="Exit Zen Mode"
+            >
+              <EyeOff className="w-3.5 h-3.5" />
+              <span>ZEN [H]</span>
+            </button>
+          )}
+          <button
+            onClick={onPause}
+            className="pointer-events-auto p-1.5 rounded-lg bg-zinc-950/60 hover:bg-zinc-900/90 border border-white/15 text-white/75 hover:text-white transition cursor-pointer"
+            title="Pause Game [Esc / P]"
+            aria-label="Pause Game"
+          >
+            <Pause className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex flex-col items-center gap-1.5 mb-2">
+          <div className="flex items-baseline gap-3">
+            <div
+              ref={speedDisplayRef}
+              data-testid="speedometer-value"
+              className="text-6xl font-black italic tracking-tighter tabular-nums text-white/95 leading-none drop-shadow-[0_2px_18px_rgba(0,0,0,0.85)]"
+            >
+              0
+            </div>
+            <div className="flex flex-col items-start">
+              <span className="text-[10px] font-black uppercase tracking-[0.22em] text-white/60">
+                {settings.assists.speedUnit === 'kmh' ? 'KM/H' : 'MPH'}
+              </span>
+              <div className="flex items-baseline gap-1">
+                <span className="text-[9px] font-bold uppercase tracking-widest text-white/40">G</span>
+                <div ref={gearRef} className="text-lg font-black text-white/90 leading-none tabular-nums">
+                  1
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="w-44 h-1 rounded-full bg-white/15 overflow-hidden">
+            <div
+              ref={nitroFillRef}
+              className="h-full rounded-full hud-nitro-bar transition-[width] duration-75"
+              style={{ width: '100%' }}
+            />
+          </div>
+          <span ref={nitroPctRef} className="sr-only">100%</span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 pointer-events-none select-none z-10 flex flex-col justify-between p-2 sm:p-4 text-white font-sans overflow-hidden touch-none">
       <div
         ref={nitroVignetteRef}
-        className="fixed inset-0 pointer-events-none transition-opacity duration-100"
+        className="fixed inset-0 pointer-events-none transition-opacity duration-100 hud-speed-glow"
         style={{
           opacity: 0,
-          boxShadow: 'inset 0 0 110px rgba(56, 189, 248, 0.72), inset 0 0 40px rgba(2, 132, 199, 0.5)',
         }}
       />
 
@@ -503,7 +592,7 @@ export const RacingHud: React.FC<RacingHudProps> = ({
       </div>
 
       <div className="flex items-start justify-between w-full gap-1.5 relative z-30">
-        <div className="pointer-events-auto bg-zinc-950/88 border border-zinc-800 rounded-xl px-2.5 py-2 sm:p-3 shadow-2xl flex flex-col gap-1 min-w-[148px] sm:min-w-[238px]">
+        <div className="pointer-events-auto hud-carbon-panel border hud-panel-accent rounded-xl px-2.5 py-2 sm:p-3 shadow-2xl flex flex-col gap-1 min-w-[148px] sm:min-w-[238px]">
           <div className="flex items-center justify-between gap-2 text-[9px] sm:text-[10px] text-zinc-400 font-bold uppercase tracking-wider border-b border-zinc-800 pb-0.5">
             <span className="truncate max-w-[110px] sm:max-w-none text-zinc-200">
               <span className="text-red-500 font-black mr-1">SID</span>
@@ -682,13 +771,27 @@ export const RacingHud: React.FC<RacingHudProps> = ({
             <Sun className="w-4 h-4" />
           </button>
 
+          {onToggleZenMode && (
+            <button
+              onClick={onToggleZenMode}
+              data-testid="toggle-zen-btn"
+              className="p-2 sm:p-2.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-300 hover:text-white transition cursor-pointer hidden sm:flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider"
+              title="Zen Mode (Minimalist HUD) [H]"
+              aria-label="Zen Mode"
+            >
+              <EyeOff className="w-3.5 h-3.5 text-emerald-400" />
+            </button>
+          )}
+
           <button
             onClick={onCycleCamera}
-            className="p-2 sm:p-2.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-200 transition cursor-pointer flex items-center gap-1 text-xs font-bold"
+            data-testid="cycle-camera-btn"
+            className="px-2 sm:px-2.5 py-2 sm:py-2.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-200 transition cursor-pointer flex items-center gap-1 text-[10px] font-bold tracking-wider"
             title="Cycle Camera View [C]"
             aria-label="Cycle Camera View"
           >
             <Camera className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-400" />
+            <span className="hidden sm:inline">{cameraLabel}</span>
           </button>
 
           <button
@@ -956,7 +1059,7 @@ export const RacingHud: React.FC<RacingHudProps> = ({
         <div className="flex-1" />
 
         <div
-          className={`pointer-events-auto bg-zinc-950/90 border border-zinc-800 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col items-center ${
+          className={`pointer-events-auto hud-carbon-panel border hud-panel-accent rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col items-center ${
             settings.touchControls
               ? 'px-3 py-1.5 min-w-[140px] fixed left-1/2 -translate-x-1/2 bottom-2 sm:bottom-3 z-20'
               : 'px-4 py-3 min-w-[235px]'
@@ -1062,7 +1165,7 @@ export const RacingHud: React.FC<RacingHudProps> = ({
             <div className="w-full h-1.5 sm:h-2 rounded-full bg-zinc-800 overflow-hidden">
               <div
                 ref={nitroFillRef}
-                className="h-full rounded-full bg-sky-600 transition-[width] duration-75"
+                className="h-full rounded-full hud-nitro-bar transition-[width] duration-75"
                 style={{ width: '100%' }}
               />
             </div>
@@ -1084,3 +1187,5 @@ export const RacingHud: React.FC<RacingHudProps> = ({
     </div>
   );
 };
+
+export const RacingHud = React.memo(RacingHudInner);

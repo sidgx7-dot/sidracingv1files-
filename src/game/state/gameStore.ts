@@ -1,6 +1,7 @@
 import { CAR_ROSTER, CAR_BY_ID, CarSpec, CarColorPreset } from '../physics/carSpecs';
 import { AssistSettings } from '../physics/vehiclePhysics';
 import { LanguageCode } from '../i18n/translations';
+import { wasmSimdKernel, WasmUserConfig } from '../physics/wasmSimdKernel';
 
 export interface LapRecord {
   carId: string;
@@ -18,12 +19,14 @@ export interface GameSettings {
   assists: AssistSettings;
   graphicsQuality: 'high' | 'balanced' | 'chromebook-eco';
   resolutionScale: number;
-  cameraView: 'chase' | 'hood' | 'cockpit' | 'orbital';
+  cameraView: 'chase' | 'hood' | 'cockpit' | 'top-down' | 'orbital';
   touchControls: boolean;
   masterVolume: number;
   sfxVolume: number;
   engineVolume: number;
   radioEnabled: boolean;
+  zenMode: boolean;
+  wasmConfig?: WasmUserConfig;
   language: LanguageCode;
 }
 
@@ -190,6 +193,8 @@ export function loadGameSettings(): GameSettings {
     sfxVolume: 0.8,
     engineVolume: 0.85,
     radioEnabled: true,
+    zenMode: false,
+    wasmConfig: wasmSimdKernel.getConfig(),
     language: 'en',
   };
 
@@ -205,6 +210,10 @@ export function loadGameSettings(): GameSettings {
         ...parsed,
         resolutionScale: rawScale,
         radioEnabled: typeof parsed.radioEnabled === 'boolean' ? parsed.radioEnabled : true,
+        zenMode: typeof parsed.zenMode === 'boolean' ? parsed.zenMode : false,
+        wasmConfig: parsed.wasmConfig
+          ? { ...wasmSimdKernel.getConfig(), ...parsed.wasmConfig }
+          : wasmSimdKernel.getConfig(),
         assists: { ...defaults.assists, ...parsed.assists },
       };
     }

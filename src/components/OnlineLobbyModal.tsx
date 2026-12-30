@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Globe, Users, Play, X, RefreshCw, LogOut, Copy, Check } from 'lucide-react';
-import { multiplayerClient, PublicRoomSummary } from '../game/network/multiplayerClient';
+import { multiplayerClient, PublicRoomSummary, RemotePlayer } from '../game/network/multiplayerClient';
 import {
   subscribeCloudRooms,
   CloudRoomSummary,
@@ -22,7 +22,60 @@ interface OnlineLobbyModalProps {
   onRaceStarted: (trackId: string, startTimeMs: number) => void;
 }
 
-export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
+const LobbyRoomRow = React.memo<{
+  room: PublicRoomSummary;
+  onJoin: (code: string) => void;
+}>(({ room, onJoin }) => {
+  const trackName = useMemo(() => getTrackById(room.trackId).name, [room.trackId]);
+  return (
+    <div className="flex items-center justify-between bg-zinc-900/80 border border-zinc-800 rounded-lg px-3 py-2 text-xs">
+      <div>
+        <span className="font-mono font-bold text-amber-400 mr-2">{room.code}</span>
+        <span className="text-zinc-200">{trackName}</span>
+        <span className="text-zinc-500 ml-2">
+          {room.playerCount}/{room.maxPlayers}
+        </span>
+      </div>
+      <button
+        onClick={() => onJoin(room.code)}
+        className="px-3 py-1 rounded bg-sky-600 hover:bg-sky-500 text-[10px] font-bold uppercase cursor-pointer"
+      >
+        Join
+      </button>
+    </div>
+  );
+});
+LobbyRoomRow.displayName = 'LobbyRoomRow';
+
+const LobbyPlayerRow = React.memo<{
+  player: RemotePlayer;
+  isHost: boolean;
+}>(({ player, isHost }) => {
+  const carLabel = useMemo(() => {
+    const pCar = getCarById(player.carId);
+    return `${pCar.brand} ${pCar.name}`;
+  }, [player.carId]);
+  return (
+    <div className="flex items-center justify-between bg-zinc-900/70 border border-zinc-800 rounded-lg px-3 py-2 text-xs">
+      <div className="flex items-center gap-2.5">
+        <span
+          className="w-3.5 h-3.5 rounded-full border border-white/30"
+          style={{ backgroundColor: player.bodyColor }}
+        />
+        <span className="font-bold text-white">{player.name}</span>
+        {isHost && (
+          <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+            Host
+          </span>
+        )}
+      </div>
+      <span className="text-zinc-400 font-mono text-[11px]">{carLabel}</span>
+    </div>
+  );
+});
+LobbyPlayerRow.displayName = 'LobbyPlayerRow';
+
+const OnlineLobbyModalInner: React.FC<OnlineLobbyModalProps> = ({
   selectedCar,
   selectedColor,
   selectedTrack,
@@ -40,10 +93,10 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const refreshRooms = async () => {
+  const refreshRooms = useCallback(async () => {
     const list = await multiplayerClient.fetchPublicRooms();
     setServerRooms(list);
-  };
+  }, []);
 
   useEffect(() => {
     const unsub = multiplayerClient.subscribe(() => forceUpdate((n) => n + 1));
@@ -57,32 +110,32 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
       unsubCloud();
       multiplayerClient.onRaceStart = null;
     };
-  }, [onRaceStarted]);
+  }, [onRaceStarted, refreshRooms]);
 
-  const mergedRoomsMap = new Map<string, PublicRoomSummary>();
-  for (const r of cloudRooms) {
-    mergedRoomsMap.set(r.code, {
-      code: r.code,
-      trackId: r.trackId,
-      status: r.status,
-      playerCount: r.playerCount,
-      maxPlayers: 32,
-    });
-  }
-  for (const r of serverRooms) {
-    mergedRoomsMap.set(r.code, {
-      ...r,
-      maxPlayers: Math.max(r.maxPlayers || 32, 32),
-    });
-  }
-  const publicRooms = Array.from(mergedRoomsMap.values()).sort(
-    (a, b) => b.playerCount - a.playerCount
-  );
+  const publicRooms = useMemo(() => {
+    const mergedRoomsMap = new Map<string, PublicRoomSummary>();
+    for (const r of cloudRooms) {
+      mergedRoomsMap.set(r.code, {
+        code: r.code,
+        trackId: r.trackId,
+        status: r.status,
+        playerCount: r.playerCount,
+        maxPlayers: 32,
+      });
+    }
+    for (const r of serverRooms) {
+      mergedRoomsMap.set(r.code, {
+        ...r,
+        maxPlayers: Math.max(r.maxPlayers || 32, 32),
+      });
+    }
+    return Array.from(mergedRoomsMap.values()).sort((a, b) => b.playerCount - a.playerCount);
+  }, [cloudRooms, serverRooms]);
 
   const room = multiplayerClient.room;
-  const isHost = room && room.hostId === multiplayerClient.playerId;
+  const isHost = Boolean(room && room.hostId === multiplayerClient.playerId);
 
-  const handleQuick = async () => {
+  const handleQuick = useCallback(async () => {
     setBusy(true);
     try {
       await multiplayerClient.quickMatch(
@@ -96,9 +149,9 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
     } finally {
       setBusy(false);
     }
-  };
+  }, [selectedTrack.id, playerName, selectedCar.id, selectedColor.bodyColor, selectedColor.accentColor, refreshRooms]);
 
-  const handleCreate = async () => {
+  const handleCreate = useCallback(async () => {
     setBusy(true);
     try {
       await multiplayerClient.createRoom(
@@ -112,9 +165,9 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
     } finally {
       setBusy(false);
     }
-  };
+  }, [selectedTrack.id, playerName, selectedCar.id, selectedColor.bodyColor, selectedColor.accentColor, refreshRooms]);
 
-  const handleJoin = async (codeToJoin: string) => {
+  const handleJoin = useCallback(async (codeToJoin: string) => {
     const clean = codeToJoin.trim().toUpperCase();
     if (!clean) return;
     setBusy(true);
@@ -129,28 +182,30 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
     } finally {
       setBusy(false);
     }
-  };
+  }, [playerName, selectedCar.id, selectedColor.bodyColor, selectedColor.accentColor]);
 
-  const handleCopyCode = () => {
+  const handleCopyCode = useCallback(() => {
     if (!room) return;
     navigator.clipboard?.writeText(room.code).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
-  };
+  }, [room]);
+
+  const roomTrackName = useMemo(() => (room ? getTrackById(room.trackId).name : ''), [room]);
 
   return (
     <div
       className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 pointer-events-auto"
       data-testid="online-lobby-modal"
     >
-      <div className="bg-zinc-950 border border-zinc-800 rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden text-white">
+      <div className="hud-carbon-panel border border-zinc-800 rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden text-white">
         <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-800 bg-zinc-900/60">
           <div className="flex items-center gap-2.5">
             <Globe className="w-5 h-5 text-sky-400" />
             <div>
               <h2 className="text-lg font-black italic uppercase tracking-wider">{t ? t.onlineTitle : 'SID RACING Live Online'}</h2>
               <p className="text-[11px] text-zinc-400">
-                60Hz sync · 32 players/room · ∞ rooms {user ? '· Firebase Live' : ''}
+                Adaptive delta sync · 32 players/room · {multiplayerClient.reconnecting ? 'Reconnecting…' : 'Optimized'} {user ? '· Cloud Live' : ''}
               </p>
             </div>
           </div>
@@ -254,24 +309,7 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
                 ) : (
                   <div className="flex flex-col gap-1.5 max-h-36 overflow-y-auto">
                     {publicRooms.map((r) => (
-                      <div
-                        key={r.code}
-                        className="flex items-center justify-between bg-zinc-900/80 border border-zinc-800 rounded-lg px-3 py-2 text-xs"
-                      >
-                        <div>
-                          <span className="font-mono font-bold text-amber-400 mr-2">{r.code}</span>
-                          <span className="text-zinc-200">{getTrackById(r.trackId).name}</span>
-                          <span className="text-zinc-500 ml-2">
-                            {r.playerCount}/{r.maxPlayers}
-                          </span>
-                        </div>
-                        <button
-                          onClick={() => handleJoin(r.code)}
-                          className="px-3 py-1 rounded bg-sky-600 hover:bg-sky-500 text-[10px] font-bold uppercase cursor-pointer"
-                        >
-                          Join
-                        </button>
-                      </div>
+                      <LobbyRoomRow key={r.code} room={r} onJoin={handleJoin} />
                     ))}
                   </div>
                 )}
@@ -297,7 +335,7 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
                 </div>
                 <div className="text-right">
                   <div className="text-[10px] uppercase text-zinc-500 font-bold">Circuit</div>
-                  <div className="text-sm font-bold text-sky-400">{getTrackById(room.trackId).name}</div>
+                  <div className="text-sm font-bold text-sky-400">{roomTrackName}</div>
                 </div>
               </div>
 
@@ -305,31 +343,9 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
                 <div className="text-[10px] uppercase text-zinc-400 font-bold tracking-wider">
                   Players in Lobby ({room.players.length}/32)
                 </div>
-                {room.players.map((p) => {
-                  const pCar = getCarById(p.carId);
-                  return (
-                    <div
-                      key={p.id}
-                      className="flex items-center justify-between bg-zinc-900/70 border border-zinc-800 rounded-lg px-3 py-2 text-xs"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <span
-                          className="w-3.5 h-3.5 rounded-full border border-white/30"
-                          style={{ backgroundColor: p.bodyColor }}
-                        />
-                        <span className="font-bold text-white">{p.name}</span>
-                        {p.id === room.hostId && (
-                          <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                            Host
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-zinc-400 font-mono text-[11px]">
-                        {pCar.brand} {pCar.name}
-                      </span>
-                    </div>
-                  );
-                })}
+                {room.players.map((p) => (
+                  <LobbyPlayerRow key={p.id} player={p} isHost={p.id === room.hostId} />
+                ))}
               </div>
 
               <div className="flex items-center justify-between gap-3 pt-2 border-t border-zinc-800">
@@ -359,3 +375,5 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
     </div>
   );
 };
+
+export const OnlineLobbyModal = React.memo(OnlineLobbyModalInner);

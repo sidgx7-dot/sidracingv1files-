@@ -13,10 +13,30 @@ export const ResolutionControl: React.FC<ResolutionControlProps> = ({
   onChange,
   compact = false,
 }) => {
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    h: typeof window !== 'undefined' ? window.innerHeight : 720,
+  }));
+
+  useEffect(() => {
+    const handleResize = () => {
+      setViewport({
+        w: window.innerWidth || 1280,
+        h: window.innerHeight || 720,
+      });
+    };
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+    };
+  }, []);
+
   const safeVal = Number.isFinite(value) ? Math.max(0.25, Math.min(2.0, value)) : 1.0;
   const pct = Math.round(safeVal * 100);
-  const baseW = typeof window !== 'undefined' ? window.innerWidth : 1280;
-  const baseH = typeof window !== 'undefined' ? window.innerHeight : 720;
+  const baseW = viewport.w;
+  const baseH = viewport.h;
   const renderW = Math.max(160, Math.round(baseW * safeVal));
   const renderH = Math.max(90, Math.round(baseH * safeVal));
 

@@ -51,6 +51,7 @@ export interface VehiclePhysicsState {
   rpm: number;
   clutchEngaged: boolean;
   shiftTimer: number;
+  shiftDirection: -1 | 0 | 1;
   isShifting: boolean;
 
   speedTrueMs: number;
@@ -62,6 +63,7 @@ export interface VehiclePhysicsState {
   gForceLat: number;
 
   nitroPercent: number;
+  nitroDepleted: boolean;
   isBoosting: boolean;
 
   wheels: [WheelTelemetry, WheelTelemetry, WheelTelemetry, WheelTelemetry];
@@ -78,6 +80,7 @@ export interface VehiclePhysicsState {
 
 const GRAVITY = 9.80665;
 const AIR_DENSITY = 1.225;
+export const NITRO_RECHARGE_UNLOCK_PERCENT = 30;
 
 export function createInitialVehicleState(spec: CarSpec, startX = 0, startZ = 0, headingRad = 0): VehiclePhysicsState {
   const initialWheel: WheelTelemetry = {
@@ -106,6 +109,7 @@ export function createInitialVehicleState(spec: CarSpec, startX = 0, startZ = 0,
     rpm: spec.idleRpm,
     clutchEngaged: true,
     shiftTimer: 0,
+    shiftDirection: 0,
     isShifting: false,
     speedTrueMs: 0,
     speedKmh: 0,
@@ -115,6 +119,7 @@ export function createInitialVehicleState(spec: CarSpec, startX = 0, startZ = 0,
     gForceLong: 0,
     gForceLat: 0,
     nitroPercent: 100,
+    nitroDepleted: false,
     isBoosting: false,
     wheels: [{ ...initialWheel }, { ...initialWheel }, { ...initialWheel }, { ...initialWheel }],
     averageTireSlip: 0,
@@ -129,16 +134,19 @@ export function createInitialVehicleState(spec: CarSpec, startX = 0, startZ = 0,
 }
 
 export function getEngineTorqueFactor(rpm: number, idleRpm: number, redlineRpm: number): number {
-  if (rpm <= idleRpm) return 0.65;
-  const normalizedRpm = (rpm - idleRpm) / (redlineRpm - idleRpm);
+  const span = Math.max(1000, redlineRpm - idleRpm);
+  if (rpm <= idleRpm) return 0.58;
+  const n = Math.max(0, Math.min(1.05, (rpm - idleRpm) / span));
 
-  if (normalizedRpm < 0.25) {
-    return 0.70 + normalizedRpm * 1.0;
-  } else if (normalizedRpm < 0.82) {
-    return 0.95 + Math.sin((normalizedRpm - 0.25) * Math.PI * 1.75) * 0.08;
+  if (n < 0.25) {
+    return 0.58 + (n / 0.25) * 0.20;
+  } else if (n < 0.62) {
+    return 0.78 + ((n - 0.25) / 0.37) * 0.26;
+  } else if (n < 0.84) {
+    return 1.04 + Math.sin(((n - 0.62) / 0.22) * Math.PI) * 0.05;
   } else {
-    const drop = (normalizedRpm - 0.82) / 0.18;
-    return 1.0 - drop * 0.06;
+    const drop = Math.min(1, (n - 0.84) / 0.16);
+    return 1.04 - drop * 0.20;
   }
 }
 
@@ -190,44 +198,80 @@ export function stepVehiclePhysics(
   next.speedKmh = speedTrue * 3.6;
   next.speedMph = speedTrue * 2.236936;
 
+  const prevGear = next.currentGear;
   if (next.shiftTimer > 0) {
     next.shiftTimer -= clampedDt;
     next.isShifting = next.shiftTimer > 0;
+    if (!next.isShifting) next.shiftDirection = 0;
   } else {
     next.isShifting = false;
+    next.shiftDirection = 0;
   }
+
+  const rpmForGear = (gearIdx1Based: number) => {
+    const ratio = spec.gearRatios[Math.max(0, Math.min(spec.gearRatios.length - 1, gearIdx1Based - 1))];
+    return ((Math.abs(vLong) / spec.tireRadiusM) * ratio * spec.finalDrive * 60) / (2 * Math.PI);
+  };
 
   if (assists.transmission === 'manual') {
     if (inputs.shiftUp && next.currentGear < spec.gearRatios.length && !next.isShifting) {
       next.currentGear++;
-      next.shiftTimer = 0.14;
+      next.shiftTimer = 0.12;
+      next.shiftDirection = 1;
       next.isShifting = true;
     } else if (inputs.shiftDown && next.currentGear > -1 && !next.isShifting) {
       next.currentGear--;
-      next.shiftTimer = 0.14;
+      next.shiftTimer = 0.10;
+      next.shiftDirection = -1;
       next.isShifting = true;
     }
   } else {
     if (next.currentGear === 1 && inputs.brake > 0.4 && vLong < 0.2) {
       next.currentGear = -1;
       next.shiftTimer = 0.2;
+      next.shiftDirection = -1;
+      next.isShifting = true;
     } else if (next.currentGear === -1 && inputs.throttle > 0.4 && vLong > -0.2) {
       next.currentGear = 1;
       next.shiftTimer = 0.2;
+      next.shiftDirection = 1;
+      next.isShifting = true;
     } else if (next.currentGear > 0 && !next.isShifting) {
-      const gearRatio = spec.gearRatios[next.currentGear - 1];
-      const wheelRotSpeed = Math.abs(vLong) / spec.tireRadiusM;
-      const calculatedRpm = (wheelRotSpeed * gearRatio * spec.finalDrive * 60) / (2 * Math.PI);
+      const revSpan = Math.max(1000, spec.redlineRpm - spec.idleRpm);
+      const calculatedRpm = rpmForGear(next.currentGear);
+      const upshiftRpm = inputs.throttle < 0.45 && inputs.brake < 0.1 ? spec.redlineRpm * 0.88 : spec.redlineRpm * 0.94;
 
-      if (calculatedRpm > spec.redlineRpm * 0.94 && next.currentGear < spec.gearRatios.length) {
+      if (speedTrue < 3.0 && next.currentGear > 1 && inputs.throttle < 0.5) {
+        next.currentGear = 1;
+        next.shiftTimer = 0.085;
+        next.shiftDirection = -1;
+        next.isShifting = true;
+      } else if (calculatedRpm > upshiftRpm && next.currentGear < spec.gearRatios.length && inputs.brake < 0.15) {
         next.currentGear++;
-        next.shiftTimer = 0.12;
+        next.shiftTimer = 0.11;
+        next.shiftDirection = 1;
         next.isShifting = true;
-      }
-      else if (calculatedRpm < spec.idleRpm * 1.5 && next.currentGear > 1) {
-        next.currentGear--;
-        next.shiftTimer = 0.12;
-        next.isShifting = true;
+      } else if (next.currentGear > 1) {
+        const lowerRpm = rpmForGear(next.currentGear - 1);
+        const isBraking = inputs.brake > 0.25;
+        const isKickdown = inputs.throttle > 0.82 && !inputs.nitro;
+        const coastDownThreshold = spec.idleRpm + revSpan * 0.36;
+        const kickdownThreshold = spec.idleRpm + revSpan * 0.52;
+
+        const shouldBrakeDownshift = isBraking && lowerRpm <= spec.redlineRpm * 0.88;
+        const shouldKickdown = isKickdown && calculatedRpm < kickdownThreshold && lowerRpm <= spec.redlineRpm * 0.85;
+        const shouldCoastDownshift = calculatedRpm < coastDownThreshold && lowerRpm <= spec.redlineRpm * 0.82;
+
+        if (shouldBrakeDownshift || shouldKickdown || shouldCoastDownshift) {
+          let targetGear = next.currentGear - 1;
+          while (targetGear > 1 && isBraking && rpmForGear(targetGear - 1) <= spec.redlineRpm * 0.84) {
+            targetGear--;
+          }
+          next.currentGear = targetGear;
+          next.shiftTimer = 0.095;
+          next.shiftDirection = -1;
+          next.isShifting = true;
+        }
       }
     }
   }
@@ -238,10 +282,17 @@ export function stepVehiclePhysics(
     : (next.currentGear > 0 ? spec.gearRatios[next.currentGear - 1] : 0);
 
   const wheelAngularVelTarget = Math.abs(vLong) / spec.tireRadiusM;
-  let targetRpm = (wheelAngularVelTarget * currentRatio * spec.finalDrive * 60) / (2 * Math.PI);
+  const wheelDrivenRpm = (wheelAngularVelTarget * currentRatio * spec.finalDrive * 60) / (2 * Math.PI);
+  let targetRpm = wheelDrivenRpm;
 
-  if (next.currentGear === 0 || next.isShifting) {
+  if (next.currentGear === 0) {
     targetRpm = next.rpm + (inputs.throttle * 4000 - 1500) * clampedDt;
+  } else if (next.isShifting) {
+    if (next.shiftDirection === 1) {
+      targetRpm = Math.max(spec.idleRpm, wheelDrivenRpm);
+    } else if (next.shiftDirection === -1) {
+      targetRpm = Math.min(spec.redlineRpm * 0.96, Math.max(spec.idleRpm * 1.4, wheelDrivenRpm * 1.1));
+    }
   } else {
     const clutchSlipThreshold = 4.2;
     if (speedTrue < clutchSlipThreshold && inputs.throttle > 0) {
@@ -252,7 +303,8 @@ export function stepVehiclePhysics(
   }
 
   targetRpm = Math.max(spec.idleRpm, Math.min(spec.redlineRpm + 100, targetRpm));
-  next.rpm += (targetRpm - next.rpm) * Math.min(1.0, clampedDt * 18);
+  const rpmLerpRate = next.isShifting ? 26 : next.currentGear !== prevGear ? 28 : 18;
+  next.rpm += (targetRpm - next.rpm) * Math.min(1.0, clampedDt * rpmLerpRate);
 
   const useWasm = assists.useWasmSimd !== false;
   const aeroSign = vLong >= 0 ? 1 : -1;
@@ -303,6 +355,12 @@ export function stepVehiclePhysics(
     } else {
       driveForceLong = Math.min(rawDriveForce, maxTractionLong);
     }
+
+    if (!isReverse && !isEv && effectiveThrottle < 0.06 && vLong > 2.5) {
+      const rpmFrac = Math.max(0, Math.min(1, (next.rpm - spec.idleRpm) / Math.max(1000, spec.redlineRpm - spec.idleRpm)));
+      const engineBrakeForce = spec.mass * (0.45 + rpmFrac * 1.45) * Math.min(1.4, totalRatio * 0.14);
+      driveForceLong -= engineBrakeForce;
+    }
   }
 
   if (!inputs.nitro && !isReverse && speedTrue >= spec.topSpeedKmh / 3.6) {
@@ -311,18 +369,34 @@ export function stepVehiclePhysics(
 
   let isBoosting = false;
   const topSpeedMs = spec.topSpeedKmh / 3.6;
-  if (inputs.nitro && next.nitroPercent > 5 && effectiveThrottle > 0.3 && next.currentGear > 0) {
-    isBoosting = true;
+  const canTryBoost =
+    !next.nitroDepleted &&
+    inputs.nitro &&
+    next.nitroPercent > 0 &&
+    effectiveThrottle > 0.3 &&
+    next.currentGear > 0;
+
+  if (canTryBoost) {
     next.nitroPercent = Math.max(0, next.nitroPercent - clampedDt * 26);
-    const nitroCapMs = topSpeedMs * 1.18;
-    if (speedTrue < nitroCapMs) {
-      driveForceLong = Math.min(Math.max(driveForceLong, spec.mass * 5.0) * 1.65, maxTractionLong * 1.6);
+    if (next.nitroPercent <= 0) {
+      next.nitroPercent = 0;
+      next.nitroDepleted = true;
+      isBoosting = false;
     } else {
-      driveForceLong = Math.max(0, aeroDragForce + rollingResistanceN);
+      isBoosting = true;
+      const nitroCapMs = topSpeedMs * 1.18;
+      if (speedTrue < nitroCapMs) {
+        driveForceLong = Math.min(Math.max(driveForceLong, spec.mass * 5.0) * 1.65, maxTractionLong * 1.6);
+      } else {
+        driveForceLong = Math.max(0, aeroDragForce + rollingResistanceN);
+      }
     }
   } else {
     const regen = next.isDrifting ? 16 : 6;
     next.nitroPercent = Math.min(100, next.nitroPercent + clampedDt * regen);
+    if (next.nitroDepleted && next.nitroPercent >= NITRO_RECHARGE_UNLOCK_PERCENT) {
+      next.nitroDepleted = false;
+    }
     if (!isReverse && speedTrue > topSpeedMs + 0.05) {
       const excessMs = speedTrue - topSpeedMs;
       driveForceLong = useWasm
@@ -369,7 +443,8 @@ export function stepVehiclePhysics(
   next.wheels[2].normalForceN = normalRear * 0.5 - weightTransferLat * 0.5;
   next.wheels[3].normalForceN = normalRear * 0.5 + weightTransferLat * 0.5;
 
-  const targetPitch = -(instantAccelLong / GRAVITY) * 0.055;
+  const shiftPitchImpulse = next.isShifting ? (next.shiftDirection === 1 ? 0.014 : -0.010) : 0;
+  const targetPitch = -(instantAccelLong / GRAVITY) * 0.055 + shiftPitchImpulse;
   const targetRoll = (next.accelLatMs2 / GRAVITY) * 0.065;
   next.pitchRad += (targetPitch - next.pitchRad) * Math.min(1.0, clampedDt * 12);
   next.rollRad += (targetRoll - next.rollRad) * Math.min(1.0, clampedDt * 12);
